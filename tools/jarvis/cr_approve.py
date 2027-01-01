@@ -8,7 +8,6 @@
 
     cr-approve propose --owner-all                        F9 C: the sessions on the dialog of another account (one
                                                           target account, at most 5): copy them and go on
-    cr-approve propose --cut-all                          F9 C: the word to go on for what a restart interrupted (at most 5)
 
 A proposal waits for Lukáš's bare "ano" (the Ano of the `jask` notification, the watch, the voice, typed) as long as
 the dialog stands unchanged, at most 12 hours (F5g B1); the "ano" counts right after Jarvis said the sentence, the hook
@@ -160,18 +159,6 @@ def owner_proposal(env, m, now, name=None):
                                                 "rest": [o.name for o in found if o not in group]}
 
 
-def cut_proposal(env, m, now):
-    """The same for the sessions a restart interrupted."""
-    import jarviswatch as JW
-    boot = JAP.server_start(m)
-    found = JAP.cut_sessions(env, m, JW.sessions_now(env, now), now, JO.daemon_fold(env), boot)[0]
-    if not found:
-        raise Refused("žádná session po restartu serveru nestojí uprostřed práce")
-    items = _fits(JAP.fitting(found[:JAP.CUT_MAX], JAP.cut_sentence))
-    return [i["name"] for i in items], JAP.cut_sentence(items), {
-        "cut": True, "boot": boot, "items": items, "rest": [i["name"] for i in found[len(items):]]}
-
-
 def _fits(items):
     if not items:
         raise Refused("věta návrhu by se nevešla celá; vyřešte to v aplikaci")
@@ -186,8 +173,8 @@ def cmd_propose(env, a, out, m, ops):
     lp = (m.last_prompt() or m.wake_prompt(now) or {}) if by == "jarvis" else {}
     pid = lp.get("id")
     trusts, d, many = None, None, None  # many: (the names, the sentence, the args) of an F9 C proposal
-    if a.owner_all or a.cut_all:
-        many = (owner_proposal if a.owner_all else cut_proposal)(env, m, now)
+    if a.owner_all:
+        many = owner_proposal(env, m, now)
     elif a.trust_all:
         trusts = trusts_for(env, m, a.trust_all, now)
         if not trusts:
@@ -197,7 +184,7 @@ def cmd_propose(env, a, out, m, ops):
         trusts = [tr] if tr else None
         many = None if tr else owner_proposal(env, m, now, _name(m, a.name))
     else:
-        raise Refused("řekni jméno session, nebo --trust-all <cesta>, --owner-all, --cut-all")
+        raise Refused("řekni jméno session, nebo --trust-all <cesta>, --owner-all")
     if (trusts or many) and (a.deny or a.option is not None):
         raise Refused("tenhle dialog jde přes Jarvise jen potvrdit; odmítnout ho jde v aplikaci")
     if trusts:
@@ -240,7 +227,6 @@ def main(argv=None, env=None, out=None, err=None, mail=None, ops=None):
     p.add_argument("name", nargs="?")
     p.add_argument("--trust-all", dest="trust_all")
     p.add_argument("--owner-all", dest="owner_all", action="store_true")
-    p.add_argument("--cut-all", dest="cut_all", action="store_true")
     p.add_argument("--option", type=int)
     p.add_argument("--deny", action="store_true")
     a = ap.parse_args(argv)

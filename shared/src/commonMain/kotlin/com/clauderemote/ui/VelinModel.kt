@@ -7,6 +7,7 @@ import com.clauderemote.model.SessionStatus
 import com.clauderemote.model.TmuxNameParser
 import com.clauderemote.session.service.PromptFingerprint
 import com.clauderemote.session.service.PromptKind
+import com.clauderemote.session.service.ReplyGuard
 
 /**
  * The Velín's decisions, without Compose: which state a session is in, how a project rolls up,
@@ -99,6 +100,8 @@ internal enum class ApprovalMode {
     TAP,
     /** Only a hold approves: risky, or nobody knows what it runs. */
     HOLD,
+    /** Only Ne: the server could never check a "Ano" for it and would refuse it ([ReplyGuard.offersYes]). */
+    NO_ONLY,
 }
 
 internal object Velin {
@@ -109,6 +112,7 @@ internal object Velin {
      */
     fun approvalMode(item: InboxItem): ApprovalMode = when {
         item.prompt == null || item.kind != InboxKind.PERMISSION -> ApprovalMode.NONE
+        !ReplyGuard.offersYes(item.prompt, item.text.ifBlank { null }) -> ApprovalMode.NO_ONLY
         item.risk?.risky == false -> ApprovalMode.TAP
         else -> ApprovalMode.HOLD
     }

@@ -264,6 +264,175 @@ class ExecRerouteIntegrationTest {
         assertTrue(secondMoveAt - movedAt >= 300_000, "second move ${(secondMoveAt - movedAt) / 1000}s (fake) after the first")
     }
 
+    // ------------------------------------------------------------------ a new network
+
+    /** A manager whose clock stands: no periodic probe ever comes due, what moves is the network edge alone. */
+    private fun edgeManager(server: SshServer, pool: ServerTransportPool, resolve: suspend (SshServer) -> SshServer, rerouteDrainMs: Long = 300) =
+        PoolExecTransportManager(scope, { pool }, { server.takeIf { s -> s.id == it } }, resolve,
+            execEnabled = { true }, pollMs = POLL_MS, clock = { 1_000_000L }, rerouteDrainMs = rerouteDrainMs)
+
+    /** Mobile data, then Wi-Fi: the exec transport over the fallback asks at once, not after its minute, and moves once. */
+    @Test fun aNewNetworkMovesTheExecTransportOffTheFallbackAtOnce() {
+        val f = fx()
+        val server = rerouteServer(f)
+        val pool = newPool()
+        val probe = Probe(FastClock())
+        val m = edgeManager(server, pool, probe.resolve)
+        m.ensure(server.id)
+        upOn(m, server.id, "localhost")
+        val gen0 = m.generation(server.id)
+        m.onNetworkAvailable()                        // a network without the direct path: one look, nothing moves
+        waitUntil(10_000, "the edge's probe") { probe.calls.size == 2 }
+        Thread.sleep(500)
+        assertEquals(2, probe.calls.size, "one probe per edge")
+        assertEquals("localhost", m.session(server.id)?.host)
+        probe.lan.set(true)
+        repeat(5) { m.onNetworkAvailable() }          // Android fires in bursts
+        upOn(m, server.id, "127.0.0.1")
+        waitUntil(10_000, "the old transport to be released") { pool.liveCount(TransportRole.EXEC) == 1 }
+        Thread.sleep(500)
+        assertEquals(gen0 + 1, m.generation(server.id), "one move for the burst")
+        assertTrue(probe.calls.size <= 4, "probes for the burst: ${probe.calls.size - 2}")
+    }
+
+    /** An upload that outlasts the drain ends whole on the transport it began on. */
+    @Test fun aMoveOnANewNetworkLetsARunningUploadFinish() {
+        val f = fx()
+        val server = rerouteServer(f)
+        val pool = newPool()
+        val probe = Probe(FastClock())
+        val m = edgeManager(server, pool, probe.resolve)
+        m.ensure(server.id)
+        upOn(m, server.id, "localhost")
+        val exec = com.clauderemote.session.service.PooledRemoteExec(com.clauderemote.session.service.GatedExecChannels(m))
+        val bytes = ByteArray(200_000) { 'x'.code.toByte() }
+        // 50 pieces, 60 ms apart: 3 s, ten times the drain
+        val upload = scope.async(Dispatchers.IO) {
+            exec.run(server.id, "cat | wc -c", stdin = bytes, totalMs = 60_000,
+                paceStdin = com.clauderemote.session.service.Pace(4_000, 60))
+        }
+        val old = m.session(server.id)
+        waitUntil(10_000, "the upload to run") { com.clauderemote.session.service.TransportBusy.busy(old) }
+        probe.lan.set(true)
+        m.onNetworkAvailable()
+        upOn(m, server.id, "127.0.0.1")
+        assertTrue(!upload.isCompleted, "the upload still runs when the transport has moved")
+        assertEquals("200000", runBlocking { withTimeout(60_000) { upload.await() } }.stdout.trim())
+        waitUntil(10_000, "the old transport to be released") { pool.liveCount(TransportRole.EXEC) == 1 }
+    }
+
+    /** In the background the edge only waits: the move comes with the return to the foreground. */
+    @Test fun aNewNetworkInTheBackgroundIsAskedAboutInTheForeground() {
+        val f = fx()
+        val server = rerouteServer(f)
+        val pool = newPool()
+        val probe = Probe(FastClock())
+        val m = edgeManager(server, pool, probe.resolve)
+        m.background = true
+        m.ensure(server.id)
+        upOn(m, server.id, "localhost")
+        probe.lan.set(true)
+        m.onNetworkAvailable()
+        Thread.sleep(1_000)
+        assertEquals(1, probe.calls.size, "no probe in the background")
+        m.background = false
+        upOn(m, server.id, "127.0.0.1")
+    }
+
+    /** An edge seen on the direct path is used up there: a fallback later on is the periodic probes' matter. */
+    @Test fun aNewNetworkOnTheDirectPathIsForgotten() {
+        val f = fx()
+        val server = rerouteServer(f)
+        val pool = newPool()
+        val probe = Probe(FastClock()).apply { lan.set(true) }
+        val m = edgeManager(server, pool, probe.resolve)
+        m.ensure(server.id)
+        upOn(m, server.id, "127.0.0.1")
+        m.onNetworkAvailable()
+        Thread.sleep(500)
+        probe.lan.set(false)
+        pool.teardownAll()
+        upOn(m, server.id, "localhost")
+        probe.lan.set(true)
+        val calls = probe.calls.size
+        Thread.sleep(1_000)
+        assertEquals("localhost", m.session(server.id)?.host)
+        assertEquals(calls, probe.calls.size, "no probe outside the schedule")
+    }
+
+    /** A Wi-Fi that flaps: the second new network waits until 30 s after the move, and is not forgotten. */
+    @Test fun aNewNetworkRightAfterAMoveWaitsHalfAMinute() {
+        val f = fx()
+        val server = rerouteServer(f)
+        val pool = newPool()
+        val probe = Probe(FastClock())
+        val time = AtomicLong(1_000_000)
+        val m = PoolExecTransportManager(scope, { pool }, { server.takeIf { s -> s.id == it } }, probe.resolve,
+            execEnabled = { true }, pollMs = POLL_MS, clock = time::get, rerouteDrainMs = 300)
+        m.ensure(server.id)
+        upOn(m, server.id, "localhost")
+        probe.lan.set(true)
+        m.onNetworkAvailable()
+        upOn(m, server.id, "127.0.0.1")
+        probe.lan.set(false)
+        pool.teardownAll()
+        upOn(m, server.id, "localhost")
+        val calls = probe.calls.size
+        probe.lan.set(true)
+        m.onNetworkAvailable()
+        repeat(2) { Thread.sleep(500); time.addAndGet(14_000) }
+        Thread.sleep(500)
+        assertEquals(calls, probe.calls.size, "a probe 28 s after the move")
+        time.addAndGet(3_000)
+        upOn(m, server.id, "127.0.0.1")   // far from the 5 minutes between two periodic moves
+    }
+
+    /** The bytes are all sent, but the answer to them comes later: the old transport stays for it. */
+    @Test fun aMoveWaitsForTheAnswerToTheLastByteOfAnUpload() {
+        val f = fx()
+        val server = rerouteServer(f)
+        val pool = newPool()
+        val probe = Probe(FastClock())
+        val m = edgeManager(server, pool, probe.resolve, rerouteDrainMs = 2_000)
+        m.ensure(server.id)
+        upOn(m, server.id, "localhost")
+        val exec = com.clauderemote.session.service.PooledRemoteExec(com.clauderemote.session.service.GatedExecChannels(m))
+        val upload = scope.async(Dispatchers.IO) {
+            exec.run(server.id, "cat > /dev/null; sleep 1; echo TAKEN", stdin = ByteArray(200_000) { 'x'.code.toByte() }, totalMs = 60_000,
+                paceStdin = com.clauderemote.session.service.Pace(4_000, 60))
+        }
+        val old = m.session(server.id)
+        waitUntil(10_000, "the upload to run") { com.clauderemote.session.service.TransportBusy.busy(old) }
+        probe.lan.set(true)
+        m.onNetworkAvailable()
+        upOn(m, server.id, "127.0.0.1")
+        assertEquals("TAKEN", runBlocking { withTimeout(60_000) { upload.await() } }.stdout.trim())
+    }
+
+    /** The server is left while an upload still holds the transport the manager moved away from: both end. */
+    @Test fun closingEndsAlsoTheTransportAnUploadStillHolds() {
+        val f = fx()
+        val server = rerouteServer(f)
+        val pool = newPool()
+        val probe = Probe(FastClock())
+        val m = edgeManager(server, pool, probe.resolve)
+        m.ensure(server.id)
+        upOn(m, server.id, "localhost")
+        val exec = com.clauderemote.session.service.PooledRemoteExec(com.clauderemote.session.service.GatedExecChannels(m))
+        scope.async(Dispatchers.IO) {
+            exec.run(server.id, "cat > /dev/null", stdin = ByteArray(2_000_000), totalMs = 60_000, paceStdin = com.clauderemote.session.service.Pace(4_000, 60))
+        }
+        val old = m.session(server.id)
+        waitUntil(10_000, "the upload to run") { com.clauderemote.session.service.TransportBusy.busy(old) }
+        probe.lan.set(true)
+        m.onNetworkAvailable()
+        upOn(m, server.id, "127.0.0.1")
+        Thread.sleep(1_000)
+        assertEquals(2, pool.liveCount(TransportRole.EXEC), "the upload goes on")
+        m.close(server.id)
+        waitUntil(5_000, "both transports to end") { pool.liveCount(TransportRole.EXEC) == 0 }
+    }
+
     /** The direct endpoint answers the probe but its handshake fails: no strike, the fallback stays, and no retry for 5 min. */
     @Test fun aFailedMoveKeepsTheFallbackAndIsNoStrike() {
         val f = fx()
@@ -850,7 +1019,7 @@ class ExecRerouteIntegrationTest {
         val registry = com.clauderemote.session.service.ConnectionRegistry(storage, com.clauderemote.session.TabManager())
         val resolver = com.clauderemote.session.service.TransportResolver(scope, registry)
         val base = SshServer(id = "s", name = "box", host = "ssh.example.org", username = "u",
-            useCloudflareProxy = true, tailscaleHost = "192.168.1.7", transport = ServerTransport.TAILSCALE)
+            useCloudflareProxy = true, tailscaleHost = "192.0.2.7", transport = ServerTransport.TAILSCALE)
         val ts = base.forTransport(ServerTransport.TAILSCALE)
         val tabs = (1..6).map { i ->
             com.clauderemote.model.ClaudeSession(

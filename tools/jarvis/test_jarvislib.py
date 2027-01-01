@@ -90,7 +90,7 @@ class SafeTextTest(unittest.TestCase):
 
 class NamesTest(unittest.TestCase):
     def test_parse(self):
-        self.assertEqual(J.parse_name("claude-server-kontexta-yolo--pdf-sloupce"), ("kontexta", "pdf-sloupce", True))
+        self.assertEqual(J.parse_name("claude-server-korvetta-yolo--pdf-sloupce"), ("korvetta", "pdf-sloupce", True))
         self.assertEqual(J.parse_name("claude-server-ai-yolo"), ("ai", "", True))
         self.assertEqual(J.parse_name("claude-server-~-yolo--test"), ("~", "test", True))
         self.assertEqual(J.parse_name("claude-server-x-yolo2"), ("x", "", True))
@@ -114,8 +114,8 @@ class NamesTest(unittest.TestCase):
         self.assertEqual(J.short_name("claude-server-x-yolo--směrovani"), "směrovani")
 
     def test_account_short(self):
-        self.assertEqual(J.account_short("hanakl@nekrachni.cz"), "nekrachni")
-        self.assertEqual(J.account_short("lukas-kontexta-cz"), "lukas-kontexta")
+        self.assertEqual(J.account_short("havell@nordlicht.xx"), "nordlicht")
+        self.assertEqual(J.account_short("libor-korvetta-xx"), "libor-korvetta")
         self.assertEqual(J.account_short(None), "výchozí")
 
 
@@ -240,12 +240,12 @@ class RegistryTest(unittest.TestCase):
         fx.registry("claude-server-b", 11, "%2", alive=False)                      # pid dead
         fx.registry("claude-server-c", 12, "%3", proc_start="1")                   # pid reused
         fx.procs[12] = "2"
-        fx.registry("claude-server-d", 13, "%4", account="x@y.cz", pidDomain="linux:abc:pid:[999]")  # other ns
+        fx.registry("claude-server-d", 13, "%4", account="x@y.xx", pidDomain="linux:abc:pid:[999]")  # other ns
         regs = {r.tmux: r for r in J.read_registry(fx.env())}
         self.assertEqual({k: (r.alive, r.why) for k, r in regs.items()}, {
             "claude-server-a": (True, "ok"), "claude-server-b": (False, "pid-dead"),
             "claude-server-c": (False, "pid-reused"), "claude-server-d": (False, "foreign-pid-namespace")})
-        self.assertEqual(regs["claude-server-d"].account, "x@y.cz")
+        self.assertEqual(regs["claude-server-d"].account, "x@y.xx")
         self.assertIsNone(regs["claude-server-a"].account)
 
     def test_dead_record_pointing_at_another_sessions_pane_is_ignored(self):
@@ -276,12 +276,12 @@ class RegistryTest(unittest.TestCase):
     def test_dead_missing_unknown(self):
         fx = self.fx
         fx.pane("%8", 60, "claude-server-shellonly")
-        fx.write_manifest([{"tmuxSessionName": "claude-server-gone", "folder": "/x", "accountSlug": "a@b.cz"},
+        fx.write_manifest([{"tmuxSessionName": "claude-server-gone", "folder": "/x", "accountSlug": "a@b.xx"},
                            {"tmuxSessionName": "claude-server-shellonly", "folder": "/y"}])
         ss = J.snapshot(fx.env())["sessions"]
         self.assertEqual(ss["claude-server-shellonly"]["state"], "dead")
         self.assertEqual(ss["claude-server-gone"]["state"], "missing")
-        self.assertEqual(ss["claude-server-gone"]["account"], "a@b.cz")
+        self.assertEqual(ss["claude-server-gone"]["account"], "a@b.xx")
         fx.panes = None  # tmux did not answer: nothing may be called dead or missing
         ss = J.snapshot(fx.env())["sessions"]
         self.assertEqual(ss, {})
@@ -638,7 +638,7 @@ class AttentionTest(unittest.TestCase):
         fx.clock.advance(13 * 3600)  # an old question is no longer news
         self.assertIsNone(self.snap()["attention"])
 
-    # ---- bgq (live 24.–25. 11.: ai-yolo--second and music-seeker-yolo--dj asked while their agents ran on, and the
+    # ---- bgq (live 24.–25. 11.: ai-yolo--second and hudebni-atlas-yolo--dj asked while their agents ran on, and the
     # question was missed for 45–73 min): a turn that ended with a question asks Lukáš with background tasks too
     def bg_question(self, status, extra="bg", after=()):
         fx = self.fx
@@ -692,12 +692,12 @@ class UsageClosedTest(unittest.TestCase):
         self.addCleanup(self.fx.close)
 
     def test_usage(self):
-        self.fx.usage("hanakl@nekrachni.cz", 7.0, 67.0, fetched_s=T0 // 1000 - 100)
+        self.fx.usage("havell@nordlicht.xx", 7.0, 67.0, fetched_s=T0 // 1000 - 100)
         with open(os.path.join(self.fx.cr, "usage", "x.json.lock"), "w"):
             pass
         u = J.read_usage(self.fx.env(), T0)
-        self.assertEqual(list(u), ["hanakl@nekrachni.cz"])
-        self.assertEqual((u["hanakl@nekrachni.cz"]["fiveHour"], u["hanakl@nekrachni.cz"]["ageS"]), (7.0, 100))
+        self.assertEqual(list(u), ["havell@nordlicht.xx"])
+        self.assertEqual((u["havell@nordlicht.xx"]["fiveHour"], u["havell@nordlicht.xx"]["ageS"]), (7.0, 100))
 
     def test_closed(self):
         self.fx.closed({"v": 1, "at": "2026-11-06T21:00:00Z", "tmuxName": "claude-server-z", "by": "jarvis",
@@ -819,12 +819,12 @@ class ReviewFixesTest(unittest.TestCase):
         fx.pane("%2", 200, "claude-server-odd")
         fx.write_manifest([{"tmuxSessionName": "claude-server-odd", "accountSlug": 5, "folder": ["x"],
                             "claudeSessionId": {"a": 1}}, "junk"])
-        with open(os.path.join(fx.cr, "usage", "a@b.cz.json"), "w") as f:
+        with open(os.path.join(fx.cr, "usage", "a@b.xx.json"), "w") as f:
             f.write('1\n{"five_hour": "full", "seven_day": [1], "x": 1}')
         ss = J.snapshot(fx.env())["sessions"]
         self.assertEqual((ss["claude-server-ok"]["state"], ss["claude-server-odd"]["state"]), ("busy", "dead"))
         self.assertIsNone(ss["claude-server-odd"]["account"])
-        self.assertEqual(J.read_usage(fx.env(), T0)["a@b.cz"]["fiveHour"], None)
+        self.assertEqual(J.read_usage(fx.env(), T0)["a@b.xx"]["fiveHour"], None)
 
     def test_one_failing_session_does_not_take_the_others_down(self):
         fx = self.fx

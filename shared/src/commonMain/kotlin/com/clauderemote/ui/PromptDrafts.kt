@@ -11,6 +11,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import com.clauderemote.model.ClaudeSession
 import com.clauderemote.session.service.ChatOutbound
 import com.clauderemote.storage.DraftStore
+import com.clauderemote.storage.secretIn
 import com.clauderemote.storage.DraftsUnreadable
 import com.clauderemote.storage.SavedDraft
 import com.clauderemote.util.FileLogger
@@ -217,9 +218,6 @@ class PromptDraft internal constructor(
     }
 }
 
-/** Claude's login code (`code#state`) or an API key: a draft that holds one stays off the disk. In linear time, also for a pasted log. */
-private val SECRET = Regex("(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{20,}+#[A-Za-z0-9_-]{20}|sk-ant-")
-
 /**
  * The draft of every open session: it survives a switch to another session and leaving the terminal screen, and an upload
  * ends in the session it was started for. With a [DraftStore] ([install]) the text and the uploaded files also survive the
@@ -390,7 +388,7 @@ class PromptDrafts(
         val whole = (live?.text?.text ?: old?.text).orEmpty()
         val text = when {
             whole.length > MAX_TEXT -> old?.text.orEmpty() // the last that fitted
-            whole.isBlank() || SECRET.containsMatchIn(whole) -> ""
+            whole.isBlank() || secretIn(whole) != null -> ""
             else -> whole
         }
         val files = live?.files ?: old?.files.orEmpty()

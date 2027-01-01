@@ -7,9 +7,10 @@ the reference negotiation parameters) recorded next to `expect`, so the Go and K
 of re-typing build_vectors(). Frames, streams and expect are byte-for-byte unchanged, except the login junk of
 vector 01, which names the documentation address 192.0.2.1 (RFC 5737) instead of a LAN address (B1a review A-F18).
 Batch B6 added vectors 46-50 (feature `in.once`, the input crd really delivers); 15, 16 and 33-37 describe the durable
-`in`, which no daemon offers. Batch B7 added 51-64 (feature `term.pty`); 12-14 and 42 describe an older `term`.
+`in`, which no daemon offers. Batch B7 added 51-64 (feature `term.pty`; 12-14 and 42 describe an older `term`) and 65-69
+(feature `rpc.cmd`: the small commands of the app over `rpc exec`, among them four writes).
 
-Run:  python3 -I gen.py            (writes NN-*.json + index.json next to this file, then re-verifies them)
+Run:  python3 -I gen.py            (writes NN-*.json + index.json next to this file and marks.go, then re-verifies them)
       python3 -I gen.py --check    (only verifies the files on disk; exit 1 on any mismatch)
 
 Everything a vector claims is COMPUTED here: frame bytes by the reference encoder, the decoded form by
@@ -19,7 +20,7 @@ transcript watch, input dedup + pacing, rpc exec deny-scan, window-size owner). 
 Kotlin client MUST both pass every vector (spec section 10).
 No randomness: ids, epochs and nonces are fixed strings.
 
-Pure stdlib, no network, writes only into this directory.
+Pure stdlib, no network, writes only into this directory and the table crd/internal/tmuxgate/marks.go (`marks_go`).
 """
 import hashlib
 import json
@@ -30,6 +31,7 @@ import sys
 import unicodedata
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+MARKS_GO = os.path.normpath(os.path.join(HERE, "../../../crd/internal/tmuxgate/marks.go"))
 
 # --------------------------------------------------------------------------------------------------
 # Framing (spec section 3)
@@ -89,7 +91,7 @@ REQUIRED = {
 INT_FIELDS = {"hi", "at", "seq", "iseq", "tseq", "f", "o", "t", "maxFrame", "cols", "rows", "part", "att", "id", "ms", "to",
               "from", "now", "pingMs", "retryMs", "min", "max", "exp", "gen", "n"}
 STR_FIELDS = {"st", "ep", "sid", "dev", "link", "ie", "code", "re", "tag", "cmd", "m", "wid", "u", "enc", "reason",
-              "state", "app", "srv", "conn", "inGen", "owner", "via", "orig", "rule", "msg", "k", "marker"}
+              "state", "app", "srv", "conn", "inGen", "owner", "via", "orig", "rule", "msg", "k", "marker", "see", "saw", "sum"}
 # `resume` has no type here: in HELLO it is an object.
 BOOL_FIELDS = {"fg", "ok", "last", "more", "reset", "redraw", "active", "painted", "quiet", "renew"}
 NONNEG_INT = INT_FIELDS - {"t"}
@@ -654,12 +656,109 @@ TERM_UNKNOWN = {"E_TIMEOUT": "button", "E_IN_PARTIAL": "button"}
 TERM_RANK = [["E_TERM_GEN"], ["E_TERM_HALT"], ["E_IN_EXPIRED"], ["E_IN_SIZE", "E_IN_UNSUPPORTED", "E_IN_UTF8"],
              ["E_TERM_LOCKED"], ["E_BUSY"], ["E_NO_SESSION", "E_TMUX_SOCKET", "E_OFF", "E_SHUTDOWN"], ["E_TERM_PANE"],
              ["E_PANE_MODE"], ["E_TERM_SCROLL"]]
+# Feature term.see (vectors 70, 71), offered only together with term.pty: TIN.see of a k or p says what the client's
+# display showed when the user typed it; the daemon looks for that in the very tmux command that writes.
+FEAT_TERM_SEE = "term.see"
+# Claude's input box; neither it nor a dialog; the dialog TIN.sum is of, with the rows of TIN.saw; the same of a dialog whose top edge is out of sight
+TERM_SEE = {"box", "none", "dialog", "part"}
+TERM_SAW = re.compile(r"[A-Za-z0-9]+([ \n][A-Za-z0-9]+)*")  # words of ASCII letters and digits, one space between; rows by LF
+TERM_MAX_SAW, TERM_MAX_SAW_ROWS = 1024, 16
+TERM_SUM = re.compile(r"[0-9a-f]{64}")
+TERM_SEE_REFUSED = {"E_TERM_SEEN": "self"}  # it was not there: not one byte went in, and it is told after every other reason
+TERM_SEE_RANK = TERM_RANK + [["E_TERM_SEEN"]]
 TERM_END_CODES = TERM_RANK[6]  # a gen refused with one of these passes it on to the inputs that have not started
+
+
+def composed(row):
+    """A letter and the marks behind it (NFD, as macOS writes names of files) as the one letter Unicode has for them, mark by mark: an emulator
+    draws the one, tmux holds the others. A mark that does not fit stays, and what comes behind it stays with it."""
+    out = ""
+    for c in row:
+        one = unicodedata.normalize("NFC", out[-1] + c) if out and unicodedata.category(c)[0] == "M" and unicodedata.category(out[-1])[0] == "L" else ""
+        out = out[:-1] + one if len(one) == 1 else out + c
+    return out
+
+
+def letter_marks():
+    """Every (letter, mark) of the basic plane that `composed` makes one letter of, with that letter: crd has no Unicode normalization."""
+    chars = [c for c in map(chr, range(0x80, 0x10000)) if unicodedata.category(c)[0] in "LM"]
+    pairs = [d.split() for d in map(unicodedata.decomposition, chars) if len(d.split()) == 2 and d[0] != "<"]
+    first, second = ({chr(int(p[i], 16)) for p in pairs} for i in (0, 1))
+    first |= {c for c in chars if unicodedata.normalize("NFD", c) != c}  # a mark that belongs before one the letter has: \u00fa and \u031b are \u1ee9
+    second |= {c for c in chars if unicodedata.normalize("NFC", c)[0] in second}  # also two marks in one: u and \u0344 are \u01d8
+    each = ((a, m, unicodedata.normalize("NFC", a + m)) for a in sorted(first) if unicodedata.category(a)[0] == "L"
+            for m in sorted(second) if unicodedata.category(m)[0] == "M")
+    return [(a, m, one) for a, m, one in each if len(one) == 1]
+
+
+def marks_go():
+    """crd/internal/tmuxgate/marks.go. Unicode never changes a composition it has, so another version of Python gives the same."""
+    text = "".join(f"\\u{ord(c):04x}" for three in letter_marks() for c in three)
+    rows = [text[i:i + 144] for i in range(0, len(text), 144)]
+    return "// Code generated by protocol/crp/golden/gen.py; DO NOT EDIT.\n\npackage tmuxgate\n\n" \
+        "// letterMarks is a letter, a mark and the letter Unicode has for both, one behind the other.\n" \
+        "const letterMarks = \"\" +\n" + " +\n".join(f'\t"{r}"' for r in rows) + "\n"
+
+
+def dialog_signs(row):
+    """What a terminal cannot draw otherwise than tmux holds it: the signs of ASCII, the letters and digits (L*, Nd) of the basic plane.
+    White space counts, as one space, only between two ASCII signs; a mark (M*) that is no part of a letter as if it was not there, but one of
+    U+0300 to U+036F right behind a letter outside ASCII counts: it tells that letter from the bare one."""
+    out, space, before = "", False, False
+    for c in composed(row):
+        cat = unicodedata.category(c)
+        if cat[0] == "M":
+            if "\u0300" <= c <= "\u036f" and not space and out[-1:] > "~" and unicodedata.category(out[-1])[0] in "LM":
+                out += c
+            continue
+        if c.isspace() or c <= " " or c == "\x7f":
+            space = True
+            continue
+        ascii_ = "!" <= c <= "~"
+        if space and before and ascii_:
+            out += " "
+        space, before = False, ascii_
+        if ascii_ or c <= "\uffff" and (cat[0] == "L" or cat == "Nd"):
+            out += c
+    return out
+
+
+def dialog_sum(rows):
+    """What TIN says of the dialog on a screen, (see, sum): SHA-256 of its rows by LF, without the empty ones, from its top edge ("dialog"), or
+    from the top of the screen when the edge is out of sight ("part"), down to its last option. What the user changes himself is not in it: the
+    pointer, the check boxes, the last option, what is added behind the first "Yes" of a permission. (None, None) = nothing to tell."""
+    option = re.compile(r" +(?:❯ *)?([0-9]{1,3})\. ")
+    column = lambda r: (m := option.match(r)) and m.start(1)
+    number = lambda r: int(option.match(r)[1]) if column(r) == at else 0
+    last = lambda f, end: next((i for i in range(end - 1, -1, -1) if f(rows[i])), -1)
+    focus = last(re.compile(r" +❯ *[0-9]{1,3}\. ").match, len(rows))
+    if focus < 0:
+        return None, None
+    at = column(rows[focus])
+    first = last(lambda r: number(r) == 1, focus + 1)
+    end = focus
+    for i in range(focus + 1, len(rows)):
+        if number(rows[i]) == number(rows[end]) + 1:
+            end = i
+    edge = last(lambda r: r.startswith(("─", "▔▔▔")), first)
+    about, added = [], False
+    for i in range(edge + 1, end):
+        r = rows[i]
+        if i >= first:
+            if i == first and re.match(r" [ ❯] 1\. Yes,", r):
+                r, added = "1. Yes", True
+            elif added and number(r) != 2:
+                continue
+            else:
+                r, added = re.sub(r"^( +(?:❯ *)?[0-9]{1,3}\. )\[[^A-Za-z0-9\]]*\] ", r"\1", r), False
+        about.append(dialog_signs(r))
+    about = [x for x in about if x]
+    return ("part" if edge < 0 else "dialog", hashlib.sha256("\n".join(about).encode()).hexdigest()) if about else (None, None)
 
 
 def term_first(codes):
     """The code to tell of those that apply; None when none does."""
-    for group in TERM_RANK:
+    for group in TERM_SEE_RANK:
         for c in codes:
             if c in group:
                 return c
@@ -906,6 +1005,10 @@ class TermTable:
                 g.size(h["cols"], h["rows"], h.get("renew", False))
         elif name == "TIN":
             assert h["k"] in "kpmr" and 0 < len(blob) <= TERM_MAX_BLOB and (h["k"] == "p" or not h.get("more"))
+            if "see" in h and (h["see"] not in TERM_SEE or h["k"] not in "kp") or ("saw" in h) != (h.get("see") in ("dialog", "part")) or \
+                    "saw" in h and (len(h["saw"]) > TERM_MAX_SAW or h["saw"].count("\n") >= TERM_MAX_SAW_ROWS or not TERM_SAW.fullmatch(h["saw"])) or \
+                    "sum" in h and ("saw" not in h or not TERM_SUM.fullmatch(h["sum"])):
+                raise ProtoError("E_PROTO", "bad TIN")
             if self.find(h["sid"], h["gen"]):
                 self.gens[h["gen"]].recv(h["n"], h["k"], blob, h.get("more", False))
             elif h["gen"] in self.gens:  # behind what this gen still owes
@@ -1178,6 +1281,9 @@ def term_whole(k, blob):
 RPC_TAGS = {
     "reconcile", "git.status", "health", "redraw", "probe.has-session", "probe.transcript", "remote.scroll",
     "logship", "flags",
+    # feature rpc.cmd (batch B7)
+    "manifest.read", "close.state", "closed.list", "sess.list", "pane.probe", "dir.list", "cmds.list", "history.list",
+    "accounts.list", "omc.status", "claudemd.read", "fav.write", "fav.move", "claudemd.save",
 }
 RPC_TMUX_VERBS = {
     "list-sessions", "list-panes", "list-clients", "list-windows", "has-session", "display-message",
@@ -1386,6 +1492,155 @@ def deny_scan(tag, cmd):
     return None
 
 
+# --------------------------------------------------------------------------------------------------
+# Feature rpc.cmd (batch B7): more tags for `rpc exec`. Each tag has a stdin and a stdout limit; the four writes are
+# compared with an exact template and carry `exp`, the daemon's clock after which they may not begin or go on.
+# --------------------------------------------------------------------------------------------------
+FEAT_RPC_CMD = "rpc.cmd"  # offered only together with rpc.exec; without it neither a new tag nor logship is sent
+CMD_SERVER_FEATS = ["ev", "sess", "tx", FEAT_IN_ONCE, FEAT_TERM_PTY, "rpc.exec", FEAT_RPC_CMD, "gzip"]  # daemon order
+RPC_EXP_AHEAD_MS = 20000
+
+# A hole of a template is {{NAME}}; every other byte must be the same. A hole that stands twice holds the same text twice.
+#   Q1 Q2  one single-quoted string, not empty, a quote inside only as '\'' ; no NUL, CR, LF
+#   P      Q, or ~/ outside the quotes and Q right behind it; the last part of the path, read without the quotes, is
+#          CLAUDE.md. A quoted ~/ is not the home directory, so it is refused.
+#   H1     64 lower-case hex digits; H0 the same or -
+#   L      a log file: an install id [A-Za-z0-9._-]{1,64}, not . or .., and .log
+RPC_TEMPLATES = {
+    "fav.write": [
+        # add
+        r'''N={{Q1}}
+      D="$HOME/.claude-remote"; mkdir -p "$D" 2>/dev/null; F="$D/favorites"
+      ( flock -w 3 -x 9 || exit 75
+        if [ -e "$F" ] || [ -L "$F" ]; then [ -f "$F" ] && [ ! -L "$F" ] && [ -r "$F" ] || exit 1; fi
+        T=$(mktemp "$D/favorites.tmp.XXXXXX") || exit 1
+        ( if [ -e "$F" ]; then tr -d '\r' < "$F" | LC_ALL=C grep -aqxF -- "$N"; G=$?; else G=1; fi; [ "$G" -le 1 ] || exit 1
+if [ "$G" = 1 ]; then { [ -e "$F" ] && tr -d '\r' < "$F" | awk 'length'; printf '%s\n' "$N"; } | tail -n 500 > "$T" && mv -f "$T" "$F" || exit 1; fi
+        ); S=$?; rm -f "$T"; [ "$S" = 0 ] || exit "$S"
+        echo __CR_FAV_BEGIN__
+        [ -e "$F" ] && tr -d '\r' < "$F" | awk 'length { print "FAV " $0 }'
+        exit 0
+      ) 9<>"$D/favorites.lock"; R=$?; echo; echo "__CR_FAV__ rc=$R"''',
+        # remove
+        r'''N={{Q1}}
+      D="$HOME/.claude-remote"; mkdir -p "$D" 2>/dev/null; F="$D/favorites"
+      ( flock -w 3 -x 9 || exit 75
+        if [ -e "$F" ] || [ -L "$F" ]; then [ -f "$F" ] && [ ! -L "$F" ] && [ -r "$F" ] || exit 1; fi
+        T=$(mktemp "$D/favorites.tmp.XXXXXX") || exit 1
+        ( if [ -e "$F" ]; then tr -d '\r' < "$F" | LC_ALL=C grep -aqxF -- "$N"; G=$?; else G=1; fi; [ "$G" -le 1 ] || exit 1
+if [ "$G" = 0 ]; then tr -d '\r' < "$F" | LC_ALL=C grep -avxF -- "$N" | awk 'length' | tail -n 500 > "$T" && mv -f "$T" "$F" || exit 1; fi
+        ); S=$?; rm -f "$T"; [ "$S" = 0 ] || exit "$S"
+        echo __CR_FAV_BEGIN__
+        [ -e "$F" ] && tr -d '\r' < "$F" | awk 'length { print "FAV " $0 }'
+        exit 0
+      ) 9<>"$D/favorites.lock"; R=$?; echo; echo "__CR_FAV__ rc=$R"''',
+    ],
+    "fav.move": [
+        r'''O={{Q1}}; N={{Q2}}
+      D="$HOME/.claude-remote"; mkdir -p "$D" 2>/dev/null; F="$D/favorites"
+      ( flock -w 3 -x 9 || exit 75
+        if [ -e "$F" ] || [ -L "$F" ]; then [ -f "$F" ] && [ ! -L "$F" ] && [ -r "$F" ] || exit 1; fi
+        T=$(mktemp "$D/favorites.tmp.XXXXXX") || exit 1
+        ( if [ -e "$F" ]; then tr -d '\r' < "$F" | LC_ALL=C grep -aqxF -- "$O"; G=$?; else G=1; fi; [ "$G" -le 1 ] || exit 1
+if [ "$G" = 0 ]; then { tr -d '\r' < "$F" | LC_ALL=C grep -avxF -e "$O" -e "$N"; printf '%s\n' "$N"; } | awk 'length' | tail -n 500 > "$T" && mv -f "$T" "$F" || exit 1; fi
+        ); S=$?; rm -f "$T"; [ "$S" = 0 ] || exit "$S"
+        echo __CR_FAV_BEGIN__
+        [ -e "$F" ] && tr -d '\r' < "$F" | awk 'length { print "FAV " $0 }'
+        exit 0
+      ) 9<>"$D/favorites.lock"; R=$?; echo; echo "__CR_FAV__ rc=$R"''',
+    ],
+    "claudemd.save": [
+        r'''h() { sha256sum < "$1" | cut -d' ' -f1; }; f=$(readlink -f -- {{P}}) || exit 1; [ ! -e "$f" ] || [ -f "$f" ] || exit 1; t=$(mktemp "$f.XXXXXX") || exit 1; trap 'rm -f -- "$t"' EXIT; if [ -e "$f" ]; then cp -p -- "$f" "$t"; else chmod =rw "$t"; fi || exit 1; cat > "$t" && [ "$(h "$t")" = {{H1}} ] || exit 1; c=-; [ ! -e "$f" ] || c=$(h "$f"); [ "$c" != {{H1}} ] || exit 0; [ "$c" = {{H0}} ] || exit 9; mv -f -- "$t" "$f"''',
+    ],
+    "logship": [
+        r'''D="$HOME/.claude-remote/logs"; mkdir -p "$D"; F="$D/{{L}}"; if [ -f "$F" ] && [ "$(wc -c < "$F")" -gt 41943040 ]; then tail -c 37748736 "$F" | tail -n +2 > "$F.tmp" && mv "$F.tmp" "$F"; fi; cat >> "$F"''',
+    ],
+}
+RPC_WRITES = sorted(RPC_TEMPLATES)
+RPC_OLD_TAGS = ["reconcile", "git.status", "health", "redraw", "probe.has-session", "probe.transcript", "remote.scroll", "flags"]
+
+
+def _tag_rule(tag):
+    if tag in RPC_OLD_TAGS:
+        return {"stdin": 256 << 10, "stdout": 8 << 20, "template": False, "exp": False, "feature": False}
+    return {"stdin": {"claudemd.save": 32 << 10, "logship": 16 << 10}.get(tag, 0), "stdout": 128 << 10,
+            "template": tag in RPC_TEMPLATES, "exp": tag in RPC_TEMPLATES, "feature": True}
+
+
+TAG_RULES = {t: _tag_rule(t) for t in sorted(RPC_TAGS)}
+HOLE = re.compile(r"\{\{([A-Z][0-9]?)\}\}")
+HOLE_SQ = re.compile(r"'[^'\x00\r\n]*'(?:\\''[^'\x00\r\n]*')*")
+HOLE_HEX = re.compile(r"[0-9a-f]{64}")
+HOLE_LOG = re.compile(r"[A-Za-z0-9._-]{1,64}\.log")
+
+
+def sq_text(q):
+    """The text of one single-quoted string of HOLE_SQ."""
+    return q[1:-1].replace("'\\''", "'")
+
+
+def hole_end(name, s, i):
+    """End of the hole `name` that begins at s[i], or -1."""
+    if name[0] in "QP":
+        home = name == "P" and s.startswith("~/", i)
+        m = HOLE_SQ.match(s, i + 2 if home else i)
+        if not m or name[0] == "Q" and m.group() == "''":
+            return -1
+        if name == "P":
+            path = sq_text(m.group())
+            if path.rsplit("/", 1)[-1] != "CLAUDE.md" or (not home and path.startswith("~/")):
+                return -1
+        return m.end()
+    if name == "H0" and s.startswith("-", i):
+        return i + 1
+    m = (HOLE_LOG if name == "L" else HOLE_HEX).match(s, i)
+    return -1 if not m or m.group() in ("..log", "...log") else m.end()
+
+
+def template_match(tpl, cmd):
+    parts, i, seen = HOLE.split(tpl), 0, {}
+    for k, part in enumerate(parts):  # literal, hole, literal, hole, ..., literal
+        if k % 2 == 0:
+            if not cmd.startswith(part, i):
+                return False
+            i += len(part)
+            continue
+        j = hole_end(part, cmd, i)
+        if j < 0 or seen.setdefault(part, cmd[i:j]) != cmd[i:j]:
+            return False
+        i = j
+    return i == len(cmd)
+
+
+def template_render(tpl, **holes):
+    return HOLE.sub(lambda m: holes[m.group(1)], tpl)
+
+
+def rpc_check(tag, cmd, stdin_len, exp, now, feats):
+    """The rule that refuses an RPC (E_DENIED), or None. Runs behind `m`, `size` and `nul`; nothing was started."""
+    rule = TAG_RULES.get(tag)
+    if rule is not None and rule["feature"] and FEAT_RPC_CMD not in feats:
+        return "tag:" + tag
+    denied = deny_scan(tag, cmd)
+    if denied is not None:
+        return denied
+    if stdin_len > rule["stdin"]:
+        return "stdin"
+    if rule["template"] and not any(template_match(t, cmd) for t in RPC_TEMPLATES[tag]):
+        return "template"
+    if rule["exp"] and (exp is None or exp > now + RPC_EXP_AHEAD_MS):
+        return "exp"
+    return None
+
+
+def rpc_admit(tag, ms, exp, now):
+    """Under the lock that admits the RPC: E_EXPIRED (nothing was started), or the ms it may take from now on. The end is
+    fixed here, not when the process starts."""
+    if not TAG_RULES[tag]["exp"]:
+        return ms
+    return "E_EXPIRED" if exp <= now else min(ms, exp - now)
+
+
 def size_owner(events):
     """Window-size owner per session (spec 5.3). Ownership moves only on SUB{active:true}, or on IN from a device that
     holds a term subscription for that sid; a TSTATE goes to EVERY subscriber whenever owner or geometry changes."""
@@ -1476,11 +1731,11 @@ def bounded_tmux(args, env=""):
     return f"if command -v timeout >/dev/null 2>&1; then {env}timeout 3 tmux {args}; else {env}tmux {args}; fi"
 
 
-HAS_SESSION_CMD = (TMUX_OUT_FILE + " " + bounded_tmux("has-session -t '=claude-server-cashy' </dev/null >/dev/null 2>\"$CR_F\"",
+HAS_SESSION_CMD = (TMUX_OUT_FILE + " " + bounded_tmux("has-session -t '=claude-server-kasa' </dev/null >/dev/null 2>\"$CR_F\"",
                                                       env="LC_ALL=C ")
                    + "; CR_R=$?; if [ $CR_R -eq 0 ]; then echo YES; elif [ $CR_R -eq 1 ] && grep -qE \"" + NO_SESSION_RE
                    + "\" \"$CR_F\"; then echo NO; fi")
-REFRESH_CMD = (TMUX_OUT_FILE + " " + bounded_tmux("list-clients -t '=claude-server-cashy' -F '#{client_name}' </dev/null >\"$CR_F\" 2>/dev/null")
+REFRESH_CMD = (TMUX_OUT_FILE + " " + bounded_tmux("list-clients -t '=claude-server-kasa' -F '#{client_name}' </dev/null >\"$CR_F\" 2>/dev/null")
                + "; while IFS= read -r c; do " + bounded_tmux("refresh-client -t \"$c\" </dev/null >/dev/null 2>&1")
                + " && echo OK; done <\"$CR_F\"")
 ALLOW_TABLE = [
@@ -1489,7 +1744,7 @@ ALLOW_TABLE = [
     ("probe.transcript", PROBE_TRANSCRIPT_CMD, "TmuxProbes.kt:328-342"),
     ("probe.has-session", HAS_SESSION_CMD, "TmuxProbes.kt:300-304 hasSessionCmd"),
     ("redraw", REFRESH_CMD, "TmuxProbes.kt:311-317 refreshCmd"),
-    ("remote.scroll", "tmux copy-mode -e -t '=claude-server-cashy:'; tmux send-keys -t '=claude-server-cashy:' -X page-up",
+    ("remote.scroll", "tmux copy-mode -e -t '=claude-server-kasa:'; tmux send-keys -t '=claude-server-kasa:' -X page-up",
      "RemoteOpsService.kt:54"),
     ("health", "echo pong", "ServerHealthService.kt:130"),
     ("logship", "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/android-706cbd7b.log\"; if [ -f \"$F\" ] && "
@@ -1498,6 +1753,66 @@ ALLOW_TABLE = [
     ("flags", "echo '===CRB flags==='; CF=\"$HOME/.claude-remote/client-flags.json\"; [ -f \"$CF\" ] && head -c 4096 \"$CF\"; echo",
      "ServerBootstrap.kt:135-136"),
     ("reconcile", "timeout 2 sh -c \"tmux list-sessions -F '#{session_name}|#{session_created}'\"", "vector 17 shape"),
+]
+# The reads of rpc.cmd as the builders render them (session claude-server-kasa, folder claude-remote); the Kotlin test compares
+# each with its builder.
+CMD_READS = [
+    ("manifest.read", r'''set -u; D="$HOME/.claude-remote"; mkdir -p "$D"; LOCK="$D/sessions.lock"; touch "$LOCK"; ( flock -s 9; cat "$D/forgotten" 2>/dev/null; find "$D/forgotten.d" -maxdepth 1 -type f -mtime -14 -printf '%f\n' 2>/dev/null; echo ---; cat "$D/sessions.json" 2>/dev/null; ) 9<>"$LOCK"''',
+     "ManifestCommands.serverSnapshot"),
+    ("close.state", r'''set -u; D="$HOME/.claude-remote"; mkdir -p "$D"; LOCK="$D/sessions.lock"; touch "$LOCK"; N='claude-server-kasa'; ( flock -s 9; T=0; if grep -qxF "$N" "$D/forgotten" 2>/dev/null; then T=1; fi; if [ "$T" = 0 ] && [ -f "$D/forgotten.d/$N" ] && [ -n "$(find "$D/forgotten.d/$N" -maxdepth 0 -mtime -14 2>/dev/null)" ]; then T=1; fi; echo "TOMBSTONED:$T"; echo ---; cat "$D/sessions.json" 2>/dev/null; ) 9<>"$LOCK"''',
+     "ManifestCommands.closeState"),
+    ("closed.list", r"""F="$HOME/.claude-remote/closed.jsonl"; [ -f "$F" ] && tail -n 50 "$F"; echo; echo __CR_CLOSED_END__""",
+     "ManifestCommands.readClosed"),
+    ("sess.list", r"""tmux -u list-sessions -F '#{session_name}|#{session_windows}|#{session_attached}|#{session_created}|#{session_activity}' 2>/dev/null""",
+     "TmuxManager.listSessionsCommand"),
+    ("sess.list", r'''timeout 2 sh -c "tmux -u list-sessions -F '#{session_name}|#{session_windows}|#{session_attached}|#{session_created}|#{session_activity}' 2>/dev/null; echo \"__CR_LISTED__ \$?\"; cat \"\$HOME/.claude-remote/sessions.json\" 2>/dev/null; echo; true"; echo "__CR_LISTING_RC__ $?"''',
+     "TmuxManager.freshNameListingCommand"),
+    ("pane.probe", r"""tmux has-session -t '=claude-server-kasa' 2>/dev/null && tmux -u display-message -p -t '=claude-server-kasa:' '#{pane_current_path}' 2>/dev/null || echo __NO_SESSION__""",
+     "RemoteOpsService.paneCwdCmd"),
+    ("pane.probe", r"""P=$(tmux display-message -p -t '=claude-server-kasa:' '#{pane_pid}' 2>/dev/null); F=; if [ -n "$P" ]; then for q in $P $(pgrep -P "$P" 2>/dev/null) $(for c in $(pgrep -P "$P" 2>/dev/null); do pgrep -P "$c" 2>/dev/null; done); do if [ -z "$F" ] && [ "$(cat /proc/$q/comm 2>/dev/null)" = claude ]; then F=$(readlink /proc/$q/cwd 2>/dev/null); [ -d "$F" ] || F=; fi; done; fi; if [ -n "$F" ]; then if [ -d "$HOME"/'claude-remote' ]; then D=ok; else D=missing; fi; printf 'claude|%s|%s\n' "$F" "$D"; fi""",
+     "ClaudeConfig.paneFolderProbe"),
+    ("pane.probe", r"""export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"; cfg() { tr '\0' '\n' < /proc/$1/environ 2>/dev/null | sed -n 's/^CLAUDE_CONFIG_DIR=//p' | head -1; }; isc() { [ "$(cat /proc/$1/comm 2>/dev/null)" = claude ] && seen=1; }; seen=; for p in $(tmux list-panes -t '=claude-server-kasa:' -F '#{pane_pid}' 2>/dev/null); do for pid in $p $(pgrep -P $p 2>/dev/null); do d=$(cfg $pid); [ -n "$d" ] && { echo "$d"; exit 0; }; isc $pid; for g in $(pgrep -P $pid 2>/dev/null); do d=$(cfg $g); [ -n "$d" ] && { echo "$d"; exit 0; }; isc $g; done; done; done; [ -n "$seen" ] && echo __DEFAULT__ || echo __NOCLAUDE__""",
+     "AccountService.sessionAccountCmd"),
+    ("dir.list", r"""echo '<<<CR-ROOT>>>'; cd -- "$HOME" 2>/dev/null && pwd || exit 0; echo '<<<CR-DIRS>>>'; find "$HOME" -mindepth 1 -maxdepth 3 \( -name 'node_modules' -o -name 'build' -o -name 'dist' -o -name 'out' -o -name 'target' -o -name 'vendor' -o -name 'Pods' -o -name '__pycache__' -o -name 'venv' -o -name '.venv' -o -name '.gradle' -o -name '.cache' -o -name '.npm' -o -name '.m2' -o -name '.cargo' -o -name '.next' -o -name '.idea' -o -name '.terraform' -o -name '.git' \) -prune -o \( -type d -name '.*' -printf '%T@ %p\n' -prune \) -o \( -type d -printf '%T@ %p\n' \) 2>/dev/null | head -3000; echo '<<<CR-PROJ>>>'; find "$HOME" -mindepth 1 -maxdepth 4 \( -name 'node_modules' -o -name 'build' -o -name 'dist' -o -name 'out' -o -name 'target' -o -name 'vendor' -o -name 'Pods' -o -name '__pycache__' -o -name 'venv' -o -name '.venv' -o -name '.gradle' -o -name '.cache' -o -name '.npm' -o -name '.m2' -o -name '.cargo' -o -name '.next' -o -name '.idea' -o -name '.terraform' \) -prune -o \( -name '.git' -o -name '.claude' \) -prune -printf '%h\n' -o \( -type d -name '.*' -prune \) 2>/dev/null | head -500""",
+     "RemoteDirScan.command"),
+    ("dir.list", r"""echo '<<<CR-ROOT>>>'; cd "$HOME" 2>/dev/null && pwd || exit 0; echo '<<<CR-DIRS>>>'; ls -1d "$HOME"/*/ 2>/dev/null | head -3000""",
+     "RemoteDirScan.fallbackCommand"),
+    ("cmds.list", r"""if [ -f ~/.claude/cache/changelog.md ]; then
+    grep -oP '`/[a-z][-a-z]*`' ~/.claude/cache/changelog.md 2>/dev/null | sort -u | sed 's/`//g' | while read c; do
+        printf '%s\t\tCommands\n' "$c"
+    done
+fi
+for dir in ~/.claude/commands; do
+    [ -d "$dir" ] || continue
+    find "$dir" -maxdepth 2 -name '*.md' 2>/dev/null | while read f; do
+        name=$(basename "$f" .md)
+        printf '/%s\t\tUser\n' "$name"
+    done
+done
+if [ -d ~/.claude/plugins/cache ]; then
+    find ~/.claude/plugins/cache -maxdepth 6 -name SKILL.md 2>/dev/null | while read f; do
+        name=$(awk '/^name:/ {sub(/^name:[ ]*/, ""); print; exit}' "$f" 2>/dev/null)
+        desc=$(awk '/^description:/ {sub(/^description:[ ]*/, ""); print; exit}' "$f" 2>/dev/null)
+        [ -n "$name" ] && printf '/%s\t%s\tPlugin Skills\n' "$name" "$desc"
+    done
+fi""",
+     "CommandFetcher.SCAN_SCRIPT"),
+    ("history.list", r"""D="$HOME/.claude/projects"; [ -d "$D" ] || { echo __CR_HISTORY_END__; exit 0; }; k() { [ $1 -lt 126 ] || [ $1 = 141 ] || echo x >&3; }; { K=$( { ALL=$({ find "$D" -mindepth 2 -maxdepth 2 -type f -name '*.jsonl' 2>/dev/null; k $?; } | grep -E '/[0-9a-fA-F-]{36}\.jsonl$') || k $?; [ -n "$ALL" ] || find "$D" -mindepth 2 -maxdepth 2 >/dev/null 2>&1 || k 126; TOTAL=$(printf '%s\n' "$ALL" | grep -c .) || k $?; printf 'TOTAL:%s\n' "$TOTAL"; FILES=$({ find "$D" -mindepth 2 -maxdepth 2 -type f -name '*.jsonl' -printf '%T@\t%p\n' 2>/dev/null; k $?; } | { grep -E '/[0-9a-fA-F-]{36}\.jsonl$'; k $?; } | { sort -rn; k $?; } | { head -n 50; k $?; } | cut -f2-) || k $?; if [ -z "$FILES" ]; then FILES=$(printf '%s\n' "$ALL" | while IFS= read -r f; do printf '%s\t%s\n' "$(stat -c '%Y' "$f" 2>/dev/null || stat -f '%m' "$f" 2>/dev/null || echo 0)" "$f"; done | { sort -rn; k $?; } | { head -n 50; k $?; } | cut -f2-) || k $?; fi; printf '%s\n' "$FILES" | { while IFS= read -r f; do [ -f "$f" ] || continue; U=${f##*/}; U=${U%.jsonl}; MT=$(stat -c '%Y' "$f" 2>/dev/null || stat -f '%m' "$f" 2>/dev/null || echo 0); P=${f%/*}; CWD=$({ head -n 40 "$f" 2>/dev/null; k $?; } | jq -nrR --arg p "${P##*/}" '[inputs | fromjson? | .cwd? | strings | select(.!="")] | (map(select(gsub("[^a-zA-Z0-9]";"-")==$p)) + .)[0] // empty | split("\n")[0]' 2>/dev/null) || k $?; PV=$({ tail -n 40 "$f" 2>/dev/null; k $?; } | jq -rs '[.[] | (.message.content) | select(.!=null) | if type=="string" then . else ([.[]? | .text? // ""] | join(" ")) end | select(.!="")] | last // "" | .[0:80] | gsub("[\n\t\r]";" ")' 2>/dev/null) || k $?; printf '%s\t%s\t%s\t%s\n' "$U" "$MT" "$CWD" "$PV"; done; echo . >&3; }; } 3>&1 >&4 ); } 4>&1; [ "$K" != . ] || echo __CR_HISTORY_END__""",
+     "ClaudeHistoryScanner.buildCommand"),
+    ("accounts.list", r"""python3 -c 'import json,os,glob
+h=os.path.expanduser("~")
+def em(p):
+ try: a=json.load(open(p)).get("oauthAccount") or {}
+ except Exception: a={}
+ return json.dumps({"email":a.get("emailAddress") or "","orgName":a.get("organizationName") or ""},ensure_ascii=False)
+print("===default");print(em(h+"/.claude.json"))
+for d in sorted(glob.glob(h+"/.claude-remote/accounts/*/")):
+ print("==="+os.path.basename(d.rstrip("/")));print(em(d+".claude.json"))' 2>/dev/null""",
+     "AccountService.LIST_ACCOUNTS_QUICK_CMD"),
+    ("omc.status", r"""F='~/claude-remote'; case "$F" in "~"*) F="$HOME${F#"~"}";; esac; D=$(cd "$F" 2>/dev/null && pwd); [ -z "$D" ] && exit 0; U='0f8e2c1a-1111-4222-8333-944455556666'; SKILL="$D/.omc/state/sessions/$U/skill-active-state.json"; SUB="$D/.omc/state/subagent-tracking.json"; for f in "$SKILL" "$SUB"; do if [ -n "$U" -o "$f" = "$SUB" ] && [ -f "$f" ]; then echo "===FILE $f"; stat -c '%Y' "$f" 2>/dev/null || stat -f '%m' "$f" 2>/dev/null || echo 0; cat "$f" 2>/dev/null; else echo "===MISSING $f"; fi; done; echo ===END""",
+     "SessionStatusPoller.buildCmd"),
+    ("claudemd.read", r'''f=~/'claude-remote/CLAUDE.md'; s=project; if [ ! -e "$f" ]; then [ ! -L "$f" ] && [ -x "${f%/*}/" ] || exit 1; f=~/'.claude/CLAUDE.md'; s=global; if [ ! -e "$f" ]; then [ ! -L "$f" ] || exit 1; echo '__CR_MD__ none'; exit 0; fi; fi; [ -f "$f" ] && c=$(sha256sum < "$f") || exit 1; echo "__CR_MD__ $s ${c%% *}"; cat < "$f"''',
+     "RemoteOpsService.readClaudeMdCmd"),
 ]
 DENY_TABLE = [
     # (tag, cmd, why) -- every shape a critique showed slipping through revision 1, plus the old vectors' shapes
@@ -1534,7 +1849,7 @@ DENY_TABLE = [
     ("reconcile", "bash ~/.claude-remote/drift.sh", "drift"),
     ("reconcile", "eval \"$X\"", "eval"),
     ("reconcile", "cat ~/.claude/.credentials.json", "credentials"),
-    ("reconcile", "loginctl terminate-user lucas", "loginctl"),
+    ("reconcile", "loginctl terminate-user user", "loginctl"),
     ("reconcile", "sh -c 'X=tmux; $X kill-ser'", "nested sh -c gets the full rules"),
     ("probe.has-session", "tmux has-session -t '=claude-server-tmux-split-window-demo' 2>/dev/null && echo YES || echo NO",
      "data-dependent over-refusal: the client pre-scans and sends this untagged over Stage A (spec 6.2)"),
@@ -1764,7 +2079,7 @@ def build_vectors():
 
     # 9. sess snapshot + diff
     table = [{"name": SID, "created": 1793900000, "clients": 1, "panePid": 2475820, "cmd": "claude", "dead": False},
-             {"name": "claude-server-cashy", "created": 1793800000, "clients": 0, "panePid": 2400001, "cmd": "claude", "dead": False}]
+             {"name": "claude-server-kasa", "created": 1793800000, "clients": 0, "panePid": 2400001, "cmd": "claude", "dead": False}]
     V.append(dict(
         id="09-sess-snapshot-diff", spec="4.5",
         title="Session table: SNAP with the full table, then a diff",
@@ -1934,7 +2249,7 @@ def build_vectors():
     # 17. rpc exec allowed
     cmd = "timeout 2 sh -c \"tmux list-sessions -F '#{session_name}|#{session_created}'\""
     assert deny_scan("reconcile", cmd) is None
-    out = (SID + "|1793900000\nclaude-server-cashy|1793800000\n").encode()
+    out = (SID + "|1793900000\nclaude-server-kasa|1793800000\n").encode()
     V.append(dict(
         id="17-rpc-exec-allowed", spec="6.1, 6.2",
         title="rpc exec: allowed tag and verbs, complete result",
@@ -2358,7 +2673,7 @@ def build_vectors():
     ))
 
     # 42. tmux socket unusable, tmux server replaced
-    table = [{"name": "claude-server-cashy", "created": 1793800000, "clients": 0, "panePid": 2400001, "cmd": "claude", "dead": False}]
+    table = [{"name": "claude-server-kasa", "created": 1793800000, "clients": 0, "panePid": 2400001, "cmd": "claude", "dead": False}]
     V.append(dict(
         id="42-tmux-socket-and-server-change", spec="5.1, 6.3",
         title="Socket unusable: TSTATE refused; tmux server replaced: server-changed and SNAP(tmux-restart), never mass `gone`",
@@ -2906,6 +3221,362 @@ def build_vectors():
         "overtakes nothing. Before the first ACK it is E_TERM_LOCKED, after a change of the pane E_TERM_PANE.",
         excerpt=True))
 
+    # 70, 71. feature term.see (crd 0.5.0)
+    h = hello(feats=("rpc.exec", "ev", "tx", "gzip", FEAT_IN_ONCE, FEAT_TERM_PTY, FEAT_TERM_SEE))
+    see_feats = [x for f in TERM_SERVER_FEATS for x in ((f, FEAT_TERM_SEE) if f == FEAT_TERM_PTY else (f,))]
+    neg = negotiate(h, server_feats=see_feats)
+    bar, dots, opts = "─" * 24, "╌" * 24, [" ❯ 1. Yes", "   2. No", "", " esc to cancel"]
+    script = lambda first: [bar, " Bash command", " a script", "", dots, f" │ {first}"] + [f" │ echo {i}" for i in range(9)] + \
+        [dots, "", " Do you want to proceed?"] + opts
+    edit = lambda n, new: [bar, " Edit file", " a.txt", "", dots, f" {n} -x", f" {n} +{new}", dots, "", " Do you want to make this edit to a.txt?"] + opts
+    ask = lambda first, focus, own="Type something else", note="all of it": [bar, "  Ask · Data", "", "  What about it?"] + \
+        [f"  {'❯' if n == focus else ' '} {n}. {o}" if n else "       " + o for n, o in ((1, first), (0, note), (2, "Cancel"), (0, "nothing"), (3, own))] + ["", "  esc to cancel"]
+    marks_left = " \u01d8 \u043e\u0301  q \uff11 = \u0e01 1"  # a letter of two marks in one, and what counts of a mark that is no part of a letter
+    seen_screens = [
+        ("a command", [" ● before", bar, " Bash command", " make file", "", dots, " touch ./x  y", dots, "", " Do you want to proceed?"] + opts),
+        ("the same one, its second option chosen, other text around it", ["● else", bar, " Bash command", " make file", "", dots, " touch ./x  y", dots, "",
+         " Do you want to proceed?", "   1. Yes", " ❯ 2. No", "", " tab to amend"]),
+        ("the same one, words of the user behind both answers", [bar, " Bash command", " make file", "", dots, " touch ./x  y", dots, "",
+         " Do you want to proceed?", "   1. Yes, and then", "           2. run the tests", " ❯ 2. No, never", "", " esc to cancel"]),
+        ("a command with three options", [bar, " Bash command", " make file", "", " Do you want to proceed?", " ❯ 1. Yes", "   2. Yes, and always",
+         "      for touch", "   3. No", "", " esc to cancel"]),
+        ("the same one, words of the user behind the first answer", [bar, " Bash command", " make file", "", " Do you want to proceed?",
+         " ❯ 1. Yes, and then", "      run the tests", "   2. Yes, and always", "      for touch", "   3. No", "", " esc to cancel"]),
+        ("the same one, another second option", [bar, " Bash command", " make file", "", " Do you want to proceed?", " ❯ 1. Yes, and then",
+         "   2. Yes, and always", "      for rm", "   3. No", "", " esc to cancel"]),
+        ("a question with a line between its options", [bar, "  Which?", "  ❯ 1. Keep", bar, "    2. Cancel", bar, "    3. Type something else"]),
+        ("the same one, the pointer below the line", [bar, "  Which?", "    1. Keep", bar, "  ❯ 2. Cancel", bar, "    3. Type something else"]),
+        ("the same one, another option above the line", [bar, "  Which?", "    1. Delete", bar, "  ❯ 2. Cancel", bar, "    3. Type something else"]),
+        ("another sign in it", [bar, " Bash command", " make file", "", dots, " touch /x  y", dots, "", " Do you want to proceed?"] + opts),
+        ("a script", script("touch a")), ("a script with another first row", script("touch b")),
+        ("an edit", edit(1, "one")),
+        ("the next edit of the file, the rows of the first one still in the history", edit(1, "one")[1:7] + edit(1, "two")),
+        ("a plan with a numbered list", ["▔" * 24, "   Ready to code?", "  " + dots, "   1. Change the colour", "   2. Run the tests", "  " + dots, "",
+         "  " + bar, "   Would you like to proceed?", "", "   ❯ 1. Yes", "     2. Tell Claude what to change"]),
+        ("the same plan, words of the user in its last option", ["▔" * 24, "   Ready to code?", "  " + dots, "   1. Change the colour",
+         "   2. Run the tests", "  " + dots, "", "  " + bar, "   Would you like to proceed?", "", "     1. Yes", "   ❯ 2. 1. not so", "        3. fast"]),
+        ("a question", ask("Keep", 1)), ("the same one, the pointer on another option", ask("Keep", 2)), ("the same one, an answer of one's own", ask("Keep", 3, "ano 1")),
+        ("the same words, another first option", ask("Delete", 1)), ("the same words, the first option says something else", ask("Keep", 1, note="for a day")),
+        ("a question with check boxes", ask("[ ] Keep", 1)), ("the same one, a box checked", ask("[✔] Keep", 1)),
+        ("a question whose first option begins like an amended one", ask("Yes, keep it", 1)), ("the same, but not that one", ask("Yes, delete it", 1)),
+        ("letters", [bar, " Příkaz: žluť №5 Привет ٣", " " + opts[0]]),
+        ("wide signs and what some terminals draw behind them", [bar, " 人人 a 🚀 b e\u0301 f", " " + opts[0]]),
+        ("the same with blank second halves", [bar, " 人 人  a 🚀  b é f", " " + opts[0]]),
+        ("letters and their marks apart, as macOS writes names of files", [bar, " touch 'pr\u030ci\u0301loha e\u0302\u0301 a\u0323\u0301'",
+         " u\u0344 \u043e\u0301 \u0301 q\u0303 \uff11\u0301 =\u0338 \u0e01\u0e31 1", " " + opts[0]]),
+        ("the same ones, one sign each where there is one", [bar, " touch 'příloha ế ạ\u0301'", marks_left, " " + opts[0]]),
+        ("a letter with another mark", [bar, " touch 'příloha ề ạ\u0301'", marks_left, " " + opts[0]]),
+        ("a letter without its mark", [bar, " touch 'priloha ế ạ\u0301'", marks_left, " " + opts[0]]),
+        ("a letter without its second mark", [bar, " touch 'příloha ế ạ'", marks_left, " " + opts[0]]),
+        ("a letter whose only mark is one no letter has", [bar, " touch 'příloha ế ạ\u0301'", marks_left.replace("\u0301", ""), " " + opts[0]]),
+        ("without its top edge", script("touch a")[4:]), ("without its top edge, another first row", script("touch b")[4:]),
+        ("the same one, its second option chosen", script("touch a")[4:-4] + ["   1. Yes", " ❯ 2. No"]), ("another part of it on the screen", script("touch a")[6:]),
+        ("without its first option", [" echo", "   ❯ 2. b", "     3. c"]), ("without an option that has the sign", script("touch a")[:-4]),
+        ("nothing above its options", [bar, "", " ❯ 1. Yes"]), ("only its last option", ["   ❯ 3. c", " esc to cancel"]),
+        ("a message in the first column", [bar, " Which?", "❯ 1. a"]), ("an empty screen", []),
+    ]
+    sees = {what: dialog_sum(rows) for what, rows in seen_screens}
+    sums = {what: x[1] for what, x in sees.items()}
+    alike = [("a command", "the same one, its second option chosen, other text around it", "the same one, words of the user behind both answers"),
+             ("a command with three options", "the same one, words of the user behind the first answer"),
+             ("a question with a line between its options", "the same one, the pointer below the line"),
+             ("a plan with a numbered list", "the same plan, words of the user in its last option"),
+             ("a question", "the same one, the pointer on another option", "the same one, an answer of one's own"),
+             ("a question with check boxes", "the same one, a box checked", "a question"),
+             ("without its top edge", "the same one, its second option chosen"),
+             ("wide signs and what some terminals draw behind them", "the same with blank second halves"),
+             ("letters and their marks apart, as macOS writes names of files", "the same ones, one sign each where there is one"),
+             tuple(what for what, x in sums.items() if x is None)]
+    assert all(len({sees[w] for w in a}) == 1 for a in alike) and len(alike[-1]) == 5 and \
+        len(set(sums.values())) == len(sums) - sum(len(a) - 1 for a in alike) and \
+        [w for w, x in sees.items() if x[0] == "part"] == ["without its top edge", "without its top edge, another first row",
+        "the same one, its second option chosen", "another part of it on the screen", "without its first option"], sees
+    s = TermScript()
+    s.open(1)
+    s.tin(1, 1, "k", b"a", see="box")
+    s.write(1, [1])
+    s.tin(1, 2, "k", b"1", see="box", note="a dialog has taken the place of the box, and the client had not shown it yet")
+    s.tin(1, 3, "k", b"\r", see="box", note="written together with 2: refused together")
+    s.do("begin", 1, ns=[2])
+    s.do("begin", 1, ns=[3])
+    s.do("done", 1, ns=[2, 3], st="refused", code="E_TERM_SEEN")
+    s.renew(1)
+    s.tin(1, 4, "k", b"1", note="without see: the user answers the dialog on the display")
+    s.write(1, [4])
+    s.tin(1, 5, "p", b"jedna ", more=True, see="box")
+    s.tin(1, 6, "p", b"dva", see="box", note="the first piece speaks for the whole paste")
+    s.do("begin", 1, ns=[5, 6])
+    s.do("done", 1, ns=[5, 6], st="refused", code="E_TERM_SEEN")
+    s.renew(1)
+    s.tin(1, 7, "k", b"x", see="box", note="copy-mode and no box: the other reason is told")
+    s.refuse(1, [7], "E_TERM_SCROLL")
+    s.renew(1)
+    s.tin(1, 8, "k", b"1", see="dialog", saw="Bash command\nmake file\nDo you want to proceed\n2 No", sum=sums["a command"], note="the user answers the dialog on the display")
+    s.write(1, [8])
+    s.tin(1, 9, "k", b"1", see="dialog", saw="Bash command\nmake file\nDo you want to proceed\n2 No", sum=sums["a command"], note="another dialog has taken its place")
+    s.write(1, [9], st="refused", code="E_TERM_SEEN")
+    s.renew(1)
+    s.tin(1, 10, "k", b"1", see="dialog", saw="2 No", note="the display had nothing to tell the dialog by: never written")
+    s.write(1, [10], st="refused", code="E_TERM_SEEN")
+    s.renew(1)
+    s.tin(1, 11, "k", b"1", see="none", note="typed into a shell, and there is no dialog")
+    s.write(1, [11])
+    s.tin(1, 12, "k", b"1", see="part", saw="echo 8\nDo you want to proceed", sum=sums["without its top edge"], note="the top edge of the dialog is out of sight, on both sides")
+    s.tin(1, 13, "k", b"1", see="part", saw="echo 8\nDo you want to proceed", sum=sums["without its top edge"], note="never in one write with the one before it")
+    s.write(1, [12])
+    s.write(1, [13], st="refused", code="E_TERM_SEEN")
+    v = s.doc(
+        "70-term-pty-see", "term.see: a key goes in only while the screen shows what the user saw",
+        "TIN.see is optional and only k and p may carry it: \"box\" = Claude's input box, \"none\" = neither the box nor a dialog, "
+        "\"dialog\" = a dialog: TIN.sum is the SHA-256 of its rows from the top edge down to its last option, that one left out (expect.screens: "
+        "rows of a screen and what is said of them), \"part\" = a dialog whose top edge is out of sight: its rows from the top of the screen. "
+        "TIN.saw are some of these rows: the words of each, ASCII letters and digits, one space between, rows by LF, at most 1024 bytes and 16 "
+        "rows. Without sum there is nothing to tell the dialog by, and nothing goes in. The daemon compares see and sum right before each write, which "
+        "holds no other input then, and asks for the rows (every one must be on the "
+        "screen), the box or the lack of a dialog in the same tmux command that writes; when it is not so not one byte goes in: refused E_TERM_SEEN, the lowest of all reasons. Without "
+        "see nothing changes. A client sends it only when WELCOME offers term.see. expect.codes and expect.rank add to those "
+        "of vector 53.",
+        expect={"negotiation": neg, "codes": {"refused": TERM_SEE_REFUSED}, "rank": TERM_SEE_RANK[-1:],
+                "screens": [{"note": what, "rows": rows, "see": sees[what][0], "sum": sums[what]} for what, rows in seen_screens]},
+        model={"negotiate": {"serverProto": list(SERVER_PROTO), "serverFeats": see_feats, "serverMaxFrame": DEFAULT_MAX_FRAME}})
+    v["frames"] = [fr("c2s", "HELLO", h), fr("s2c", "WELCOME", W(neg, {}))] + v["frames"]
+    V.append(v)
+
+    s = TermScript(*"ABCDEFGHI")
+    for c in "ABCDEFGHI":
+        s.open(1, conn=c)
+    s.tin(1, 1, "k", b"a", see="panel", note="not a value of see")
+    s.tin(1, 1, "m", b"\x1b[<0;5;6M", conn="B", see="box", note="only k and p are typed")
+    s.tin(1, 1, "r", b"\x1b[?6c", conn="C", see="box")
+    s.tin(1, 1, "k", b"1", conn="D", see="dialog", note="a dialog without its rows")
+    s.tin(1, 1, "k", b"1", conn="E", see="dialog", saw="Do you want to proceed?", note="only letters, digits, a space, LF")
+    s.tin(1, 1, "k", b"1", conn="F", see="box", saw="Bash command", note="the box has no rows")
+    s.tin(1, 1, "k", b"1", conn="G", see="dialog", saw="\n".join("a" * 17), note="17 rows")
+    s.tin(1, 1, "k", b"1", conn="H", see="dialog", saw="2 No", sum=sums["a command"].upper(), note="a sum is 64 digits, a to f small")
+    s.tin(1, 1, "k", b"1", conn="I", see="none", sum=sums["a command"], note="a sum without a dialog")
+    V.append(s.doc(
+        "71-neg-term-pty-see", "term.see: another value of see, saw or sum, and see on a mouse event or a reply, end the connection",
+        "The codec accepts the frames; the layer ends the connection with E_PROTO and writes nothing.",
+        excerpt=True))
+
+    # 65-69. feature rpc.cmd (batch B7)
+    CMD_FEATS = [FEAT_RPC_CMD]
+
+    def cmd_rpc(rid, tag, cmd, ms=10000, exp=None, blob=None, note=None):
+        h_ = {"id": rid, "m": "exec", "tag": tag, "cmd": cmd, "ms": ms, "kind": "short"}
+        if exp is not None:
+            h_["exp"] = exp
+        return fr("c2s", "RPC", h_, blob, note=note)
+
+    def cmd_ok(rid, out=None):
+        return fr("s2c", "RPCRES", {"id": rid, "ok": True, "rc": 0, "part": 0, "last": True}, out)
+
+    def cmd_err(rid, code, **extra):
+        return fr("s2c", "RPCRES", {"id": rid, "ok": False, "code": code, "part": 0, "last": True, **extra})
+
+    def cmd_denied(rid, tag, cmd, stdin_len=0, exp=None):
+        rule_ = rpc_check(tag, cmd, stdin_len, exp, NOW, CMD_FEATS)
+        assert rule_ is not None, (tag, cmd)
+        return cmd_err(rid, "E_DENIED", rule=rule_)
+
+    fav_add, fav_remove = RPC_TEMPLATES["fav.write"]
+    fav_move, save, logship = (RPC_TEMPLATES[t][0] for t in ("fav.move", "claudemd.save", "logship"))
+    reads = {site: (tg, c) for tg, c, site in CMD_READS}
+    sha_new, sha_old = hashlib.sha256(b"# new\n").hexdigest(), hashlib.sha256(b"# old\n").hexdigest()
+    add_kasa = template_render(fav_add, Q1="'claude-server-kasa'")
+
+    # 65. negotiation and reads
+    h = hello(feats=("rpc.exec", "ev", "tx", "gzip", FEAT_IN_ONCE, FEAT_TERM_PTY, FEAT_RPC_CMD))
+    neg = negotiate(h, server_feats=CMD_SERVER_FEATS)
+    builders = [{"tag": tg, "cmd": c, "rule": rpc_check(tg, c, 0, None, NOW, CMD_FEATS), "site": site} for tg, c, site in CMD_READS]
+    assert all(b["rule"] is None for b in builders), builders
+    V.append(dict(
+        id="65-rpc-cmd-read", spec="6.1, 6.2",
+        title="rpc.cmd: negotiated, a read; the rules of every tag",
+        description="A client sends a tag whose rule says `feature` only when WELCOME has rpc.cmd; without it the daemon refuses it "
+                    "(expect.withoutFeature), logship too. expect.rules: the largest stdin and stdout in bytes, whether the command "
+                    "must match a template (66), whether the header must carry `exp` (68). expect.builders: the reads as the app "
+                    "renders them, each one allowed.",
+        frames=[fr("c2s", "HELLO", h), fr("s2c", "WELCOME", W(neg, {})),
+                cmd_rpc(1, *reads["ManifestCommands.readClosed"]), cmd_ok(1, b"\n__CR_CLOSED_END__\n"),
+                cmd_rpc(2, *reads["TmuxManager.listSessionsCommand"]), cmd_ok(2, b"claude-server-kasa|1|0|1793980000|1793989000\n")],
+        expect={"negotiation": neg, "rules": TAG_RULES, "builders": builders,
+                "withoutFeature": {t: rpc_check(t, "true", 0, None, NOW, []) for t in sorted(RPC_TAGS)}},
+        modelInput={"negotiate": {"serverProto": list(SERVER_PROTO), "serverFeats": CMD_SERVER_FEATS, "serverMaxFrame": DEFAULT_MAX_FRAME}},
+    ))
+
+    # 66. writes and their templates
+    def md(path, new=sha_new, old=sha_old, tpl=save):
+        return template_render(tpl, P=path, H1=new, H0=old)
+
+    cases = [
+        ("fav.write", add_kasa, None, "add"),
+        ("fav.write", template_render(fav_remove, Q1="'claude-server-kasa'"), None, "remove"),
+        ("fav.write", template_render(fav_add, Q1="'claude-server-ölo'\\''x'"), None, "a quote and diacritics"),
+        ("fav.write", template_render(fav_add, Q1="'" + "'\\''" * 2 + "'"), None, "a name of two quotes"),
+        ("fav.write", template_render(fav_add, Q1="'-n x$(id);`id`'"), None, "quoted text is only text"),
+        ("fav.move", template_render(fav_move, Q1="'claude-server-a'", Q2="'claude-server-My Project'"), None, "move"),
+        ("fav.move", template_render(fav_move, Q1="'a'", Q2="'a'"), None, "both names are the same"),
+        ("claudemd.save", md("~/'claude-remote/CLAUDE.md'"), None, "the home directory"),
+        ("claudemd.save", md("~/'CLAUDE.md'"), None, "right in the home directory"),
+        ("claudemd.save", md("'/home/user/it'\\''s ö/CLAUDE.md'", old="-"), None, "no old file"),
+        ("claudemd.save", md("'/x/CLAUDE.md'", new=sha_old), None, "old and new text are the same"),
+        ("logship", template_render(logship, L="android-706cbd7b.log"), None, "append"),
+        ("logship", template_render(logship, L="....log"), None, "three dots are a name"),
+        ("logship", template_render(logship, L="a" * 64 + ".log"), None, "64 characters"),
+        ("logship", template_render(logship, L="x.log.log"), None, "an id that ends in .log"),
+        # refused
+        ("fav.write", add_kasa + "; true", "template", "one more command"),
+        ("fav.write", add_kasa + "\n", "template", "one more byte"),
+        ("fav.write", " " + add_kasa, "template", "a byte in front"),
+        ("fav.write", add_kasa[:-1], "template", "one byte less"),
+        ("fav.write", add_kasa.replace("tail -n 500", "tail -n 501"), "template", "another byte"),
+        ("fav.write", template_render(fav_add, Q1="$(id)"), "template", "a substitution in the hole"),
+        ("fav.write", template_render(fav_add, Q1="\"a\""), "template", "double quotes"),
+        ("fav.write", template_render(fav_add, Q1="a"), "template", "no quotes"),
+        ("fav.write", template_render(fav_add, Q1="'a'b"), "template", "text behind the quotes"),
+        ("fav.write", template_render(fav_add, Q1="'a''b'"), "template", "two strings"),
+        ("fav.write", template_render(fav_add, Q1="'a';true;'b'"), "template", "a command between two strings"),
+        ("fav.write", template_render(fav_add, Q1="'a\nb'"), "template", "a newline in the name"),
+        ("fav.write", template_render(fav_add, Q1="'a\rb'"), "template", "a carriage return in the name"),
+        ("fav.write", template_render(fav_add, Q1="'a'\\''b\nc'"), "template", "a newline behind a quote"),
+        ("fav.write", template_render(fav_move, Q1="'a'", Q2="'b'"), "template", "the template of another tag"),
+        ("fav.move", add_kasa, "template", "the template of another tag"),
+        ("fav.write", "true", "template", "another command"),
+        ("fav.write", template_render(fav_add, Q1="'claude-server-kill-session'"), "text:kill-session", "deny_scan goes first"),
+        ("claudemd.save", md("'/x/notes.md'"), "template", "another file"),
+        ("claudemd.save", md("'/x/CLAUDE.md/'"), "template", "a slash at the end"),
+        ("claudemd.save", md("'/x/CLAUDE.md/y'"), "template", "a file in a folder of that name"),
+        ("claudemd.save", md("'/x/MYCLAUDE.md'"), "template", "a longer name"),
+        ("claudemd.save", md("'/x/'\\''CLAUDE.md'"), "template", "the name begins with a quote"),
+        ("claudemd.save", md("'~/claude-remote/CLAUDE.md'"), "template", "a quoted ~/ is not the home directory"),
+        ("claudemd.save", md("~'/x/CLAUDE.md'"), "template", "~ without its slash"),
+        ("claudemd.save", md("~/x/CLAUDE.md"), "template", "no quotes"),
+        ("claudemd.save", md("\"$HOME\"/'CLAUDE.md'"), "template", "a variable"),
+        ("claudemd.save", md("'/x\n/CLAUDE.md'"), "template", "a newline in the path"),
+        ("claudemd.save", md("'/x/CLAUDE.md'", new=sha_new.upper()), "template", "upper-case digits"),
+        ("claudemd.save", md("'/x/CLAUDE.md'", new=sha_new[1:]), "template", "63 digits"),
+        ("claudemd.save", md("'/x/CLAUDE.md'", new=sha_new + "0"), "template", "65 digits"),
+        ("claudemd.save", md("'/x/CLAUDE.md'", new="-"), "template", "no new hash"),
+        ("claudemd.save", md("'/x/CLAUDE.md'", old=""), "template", "an empty old hash"),
+        ("claudemd.save", md("'/x/CLAUDE.md'", tpl=save.replace("{{H1}}", sha_old, 1)), "template", "two different new hashes"),
+        ("logship", template_render(logship, L="../x.log"), "template", "a path"),
+        ("logship", template_render(logship, L="...log"), "template", "the folder above"),
+        ("logship", template_render(logship, L="..log"), "template", "the folder itself"),
+        ("logship", template_render(logship, L=".log"), "template", "no id"),
+        ("logship", template_render(logship, L="a" * 65 + ".log"), "template", "65 characters"),
+        ("logship", template_render(logship, L="a b.log"), "template", "a space"),
+        ("logship", template_render(logship, L="$(id).log"), "template", "a substitution"),
+        ("logship", template_render(logship, L="ö.log"), "template", "not ASCII"),
+        ("logship", template_render(logship, L="a.txt"), "template", "another extension"),
+        ("logship", "cat", "template", "another command"),
+        # an empty name
+        ("fav.write", template_render(fav_add, Q1="''"), "template", "an empty name"),
+        ("fav.write", template_render(fav_remove, Q1="''"), "template", "an empty name"),
+        ("fav.move", template_render(fav_move, Q1="''", Q2="'b'"), "template", "an empty old name"),
+        ("fav.move", template_render(fav_move, Q1="'a'", Q2="''"), "template", "an empty new name"),
+    ]
+    # Every hole with something else in place of its text, in front of it and behind it. Four characters are as long as the
+    # next quoted string of the texts ('\r', and 'cd' in the move) and 64 as long as the next hash: a hole whose pattern
+    # is not anchored to its start takes the length from there.
+    for tg, tpl, good in [("fav.write", fav_add, {"Q1": "'ab'"}), ("fav.write", fav_remove, {"Q1": "'ab'"}),
+                          ("fav.move", fav_move, {"Q1": "'ab'", "Q2": "'cd'"}),
+                          ("claudemd.save", save, {"P": "'/x/CLAUDE.md'", "H1": sha_new, "H0": sha_old}),
+                          ("logship", logship, {"L": "a.log"})]:
+        assert rpc_check(tg, template_render(tpl, **good), 0, NOW + 5000, NOW, CMD_FEATS) is None, (tg, good)
+        for hole, ok in good.items():
+            for junk in ("$(x)", "a;id", "x|sh", "a\nid"):
+                for text, where in ((junk, "instead of"), (junk + ok, "in front of"), (ok + junk, "behind")):
+                    cases.append((tg, template_render(tpl, **{**good, hole: text}), "template", f"{junk!r} {where} {hole}"))
+            cases.append((tg, template_render(tpl, **{**good, hole: ""}), "template", f"nothing instead of {hole}"))
+    cases += [("claudemd.save", md("'/x/CLAUDE.md'", new="$(x)" * 16), "template", "a command as long as a hash"),
+              ("claudemd.save", md("~/$(x)'x/CLAUDE.md'"), "template", "a command between ~/ and the quotes"),
+              ("fav.move", template_render(fav_move, Q1="ab'", Q2="cd'"), "template", "no opening quotes"),
+              ("claudemd.save", md("$(x)~/'x/CLAUDE.md'"), "template", "a command in front of ~/"),
+              ("claudemd.save", md("a;id ~/'x/CLAUDE.md'"), "template", "a command in front of ~/")]
+    # One other byte in front of the last hole, the length unchanged: the text between the holes is compared, not counted.
+    for tg, tpl, good, was, now in [("fav.write", fav_add, {"Q1": "'ab'"}, "N=", "M="), ("fav.write", fav_remove, {"Q1": "'ab'"}, "N=", "M="),
+                                    ("fav.move", fav_move, {"Q1": "'ab'", "Q2": "'cd'"}, "; N=", "; M="),
+                                    ("claudemd.save", save, {"P": "'/x/CLAUDE.md'", "H1": sha_new, "H0": sha_old}, "mktemp", "mktemq"),
+                                    ("logship", logship, {"L": "a.log"}, "logs", "logz")]:
+        assert was in tpl[:tpl.rindex("{{")]
+        cases.append((tg, template_render(tpl.replace(was, now, 1), **good), "template", "another byte in front of a hole"))
+    for tg, c, rule, why in cases:
+        got = rpc_check(tg, c, 0, NOW + 5000, NOW, CMD_FEATS)
+        assert got == rule, (why, got, rule)
+    ack = b"__CR_FAV_BEGIN__\nFAV claude-server-kasa\n\n__CR_FAV__ rc=0\n"
+    V.append(dict(
+        id="66-rpc-cmd-template", spec="6.2",
+        title="rpc.cmd: a write runs only when every byte of its command matches the template",
+        description="expect.templates: the texts, a hole is {{NAME}} (gen.py RPC_TEMPLATES says what each may hold; one that stands "
+                    "twice holds the same text). Go and Kotlin MUST return exactly `rule` for every row of expect.cases (null = "
+                    "allowed). A refused command never starts a process.",
+        excerpt=True,
+        frames=[cmd_rpc(80, "fav.write", add_kasa, ms=5000, exp=NOW + 5000), cmd_ok(80, ack),
+                cmd_rpc(81, "fav.write", add_kasa + "; true", ms=5000, exp=NOW + 5000),
+                cmd_denied(81, "fav.write", add_kasa + "; true", exp=NOW + 5000),
+                cmd_rpc(82, "claudemd.save", md("~/'claude-remote/CLAUDE.md'"), exp=NOW + 10000, blob=b"# new\n"), cmd_ok(82)],
+        expect={"templates": RPC_TEMPLATES,
+                "cases": [{"tag": tg, "cmd": c, "rule": rule, "why": why} for tg, c, rule, why in cases]},
+    ))
+
+    # 67. stdin
+    fill = {"fav.write": add_kasa, "fav.move": template_render(fav_move, Q1="'a'", Q2="'b'"),
+            "claudemd.save": md("'/x/CLAUDE.md'"), "logship": template_render(logship, L="android-706cbd7b.log")}
+    cases = [{"tag": t, "cmd": fill.get(t, "true"), "stdin": n,
+              "rule": rpc_check(t, fill.get(t, "true"), n, NOW + 5000, NOW, CMD_FEATS)}
+             for t in sorted(RPC_TAGS) for n in (0, TAG_RULES[t]["stdin"], TAG_RULES[t]["stdin"] + 1)]
+    assert all((c["rule"] == "stdin") == (c["stdin"] > TAG_RULES[c["tag"]]["stdin"]) for c in cases)
+    snap = reads["ManifestCommands.serverSnapshot"]
+    V.append(dict(
+        id="67-rpc-cmd-stdin", spec="6.2",
+        title="rpc.cmd: stdin over the limit of the tag is refused",
+        description="Most of the new tags take none, so a script on stdin never gets round deny_scan. An empty blob is no stdin: an "
+                    "empty CLAUDE.md is saved with one. The older tags keep 256 KiB, where the rule `size` comes first.",
+        excerpt=True,
+        frames=[cmd_rpc(83, *snap, blob=b"x"), cmd_denied(83, *snap, stdin_len=1),
+                cmd_rpc(84, "claudemd.save", md("'/x/CLAUDE.md'", new=hashlib.sha256(b"").hexdigest()), exp=NOW + 10000, blob=b""),
+                cmd_ok(84)],
+        expect={"cases": cases},
+    ))
+
+    # 68. exp
+    exps = [None, NOW - 1, NOW, NOW + 1, NOW + 5000, NOW + RPC_EXP_AHEAD_MS, NOW + RPC_EXP_AHEAD_MS + 1]
+    cases = [{"tag": t, "cmd": fill[t], "exp": e, "now": NOW, "rule": rpc_check(t, fill[t], 0, e, NOW, CMD_FEATS)}
+             for t in RPC_WRITES for e in exps]
+    cases += [{"tag": "closed.list", "cmd": "true", "exp": e, "now": NOW, "rule": rpc_check("closed.list", "true", 0, e, NOW, CMD_FEATS)}
+              for e in exps]
+    admit = [{"tag": t, "ms": ms, "exp": e, "now": NOW, "result": rpc_admit(t, ms, e, NOW)}
+             for t in ("fav.write", "closed.list") for ms in (1000, 10000) for e in exps[1:-1]]
+    V.append(dict(
+        id="68-rpc-cmd-exp", spec="6.1, 6.2",
+        title="rpc.cmd: a write carries exp; missing or too far ahead it is refused, late it is E_EXPIRED",
+        description="exp is the daemon's clock in ms. Missing or more than 20 s ahead: E_DENIED exp. Then, under the lock that admits "
+                    "the RPC: exp <= now is E_EXPIRED (nothing was started, and the client does not take another way), else ms becomes "
+                    "min(ms, exp - now) and runs from there, not from the start of the process (expect.admit). Tags without the "
+                    "rule ignore exp.",
+        excerpt=True,
+        frames=[cmd_rpc(85, "fav.write", add_kasa, ms=5000), cmd_denied(85, "fav.write", add_kasa),
+                cmd_rpc(86, "fav.write", add_kasa, ms=5000, exp=NOW + RPC_EXP_AHEAD_MS + 1),
+                cmd_denied(86, "fav.write", add_kasa, exp=NOW + RPC_EXP_AHEAD_MS + 1),
+                cmd_rpc(87, "fav.write", add_kasa, ms=5000, exp=NOW - 1, note="held up on the way"), cmd_err(87, "E_EXPIRED"),
+                cmd_rpc(88, "fav.write", add_kasa, ms=5000, exp=NOW + 5000), cmd_ok(88, ack)],
+        expect={"cases": cases, "admit": admit},
+    ))
+
+    # 69. output
+    V.append(dict(
+        id="69-rpc-cmd-output", spec="6.1, 6.2",
+        title="rpc.cmd: stdout over 128 KiB is E_OUTPUT",
+        description="As in 40, with the limit of the tag: the child runs to its end, no piece of its output is sent. The tags of rpc.cmd "
+                    "also answer E_OUTPUT when the daemon has no room for output once the command runs: E_BUSY always means that "
+                    "nothing was started.",
+        excerpt=True,
+        frames=[cmd_rpc(89, *reads["CommandFetcher.SCAN_SCRIPT"]), cmd_err(89, "E_OUTPUT", rc=0)],
+        expect={"stdoutLimit": TAG_RULES["cmds.list"]["stdout"],
+                "ran": {"E_DENIED": False, "E_EXPIRED": False, "E_BUSY": False, "E_OUTPUT": True, "E_TIMEOUT": None}},
+    ))
+
     for v in V:
         if any(f["type"] == "HELLO" for f in v["frames"]):
             v.setdefault("modelInput", {}).setdefault("negotiate", NEG_REF)
@@ -3033,6 +3704,8 @@ def main():
             verify(d)
     if check_only:
         bad = 0
+        if open(MARKS_GO, encoding="utf-8").read() != marks_go():
+            print("MISMATCH", MARKS_GO); bad += 1
         for d in docs:
             p = os.path.join(HERE, d["id"] + ".json")
             on_disk = json.load(open(p, encoding="utf-8")) if os.path.exists(p) else None
@@ -3044,6 +3717,8 @@ def main():
                 print("STALE FILE", name); bad += 1
         print(f"checked {len(docs)} vectors, {bad} mismatches")
         return 1 if bad else 0
+    with open(MARKS_GO, "w", encoding="utf-8") as f:
+        f.write(marks_go())
     for d in docs:
         with open(os.path.join(HERE, d["id"] + ".json"), "w", encoding="utf-8") as f:
             json.dump(d, f, ensure_ascii=False, indent=2, sort_keys=False)

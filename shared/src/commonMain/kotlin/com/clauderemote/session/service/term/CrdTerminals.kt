@@ -1,5 +1,6 @@
 package com.clauderemote.session.service.term
 
+import com.clauderemote.session.service.crp.codec.CrpSee
 import com.clauderemote.session.service.crp.codec.CrpTermPty
 import kotlinx.coroutines.flow.StateFlow
 
@@ -18,7 +19,10 @@ internal interface CrdTerminals {
     fun attach(serverId: String, sid: String, marker: String, cols: Int, rows: Int, quiet: Boolean, sink: CrdTermSink): CrdTermLink
 }
 
-/** One terminal over crd. No call waits. What cannot be sent now is dropped and told ([CrdTermSink.notice]), never kept for later. */
+/**
+ * One terminal over crd. No call waits. What cannot be sent now is dropped and told ([CrdTermSink.notice]), never kept for later, with
+ * one exception: printable text typed before the image is here waits for it a moment (`hold` of [text]).
+ */
 internal interface CrdTermLink {
     val phase: StateFlow<TermPhase>
 
@@ -27,9 +31,16 @@ internal interface CrdTermLink {
      * counts); false = one was refused at once and is told, or there was no key in it (the mouse, a report of the focus). [lost]: a key of
      * a call that was taken did not go in after all ([TermNotice.NotSent]); called like the sink, maybe more than once, never for a key
      * that may have arrived.
+     *
+     * [hold]: the user typed it into the emulator, and no dialog is known to wait. Printable text may then be taken before the image is
+     * here; it goes in only when [CrdTermSink.takesText] says so of that image, else it is told as lost.
+     *
+     * [typed]: it is meant for what the terminal shows, whatever the app knows of a dialog: from the emulator, or a key of the bar or the palette
+     * that may approve, a message, a command, the code of a login. False = it goes in any case (an Escape or an arrow from outside the emulator).
+     * Only what was typed may be bound to what the display shows ([CrdTermSink.shows]).
      */
-    fun text(data: String, lost: () -> Unit = {}): Boolean
-    fun bytes(data: ByteArray, lost: () -> Unit = {}): Boolean
+    fun text(data: String, hold: Boolean = false, typed: Boolean = hold, lost: () -> Unit = {}): Boolean
+    fun bytes(data: ByteArray, hold: Boolean = false, typed: Boolean = hold, lost: () -> Unit = {}): Boolean
 
     /** One reply of the emulator to a query of the pane. */
     fun reply(data: ByteArray)
@@ -37,7 +48,8 @@ internal interface CrdTermLink {
 
     /**
      * Whether the terminal is on the display: active tab, terminal view, app not hidden. Only then it is ACKed and typed into. The keys
-     * taken before it went away still go in; their gen ends when they are answered, soon in any case.
+     * taken before it went away still go in; their gen ends when they are answered, soon in any case. False also when it never came on
+     * the display: what waits for its image is over.
      */
     fun shown(on: Boolean)
 
@@ -73,6 +85,15 @@ internal interface CrdTermSink {
     /** What is known when the link ends comes before [ended]; the answer about a key it had sent may come later, also after [CrdTermLink.close]. */
     fun notice(n: TermNotice)
 
+    /**
+     * Whether text typed now would land in Claude's input box, by the screen the emulator shows and what the app knows of dialogs.
+     * [answer] is called once, now or later; no answer, or an exception, sends nothing.
+     */
+    fun takesText(answer: (Boolean) -> Unit) = answer(false)
+
+    /** What is on the display, whatever the app knows of dialogs; null = it cannot tell. Answered later, once; no key waits for it. */
+    fun shows(answer: (CrpSee?) -> Unit) = answer(null)
+
     /** Keys went in, for certain. */
     fun arrived() {}
 
@@ -83,18 +104,15 @@ internal interface CrdTermSink {
 /** What the user is told above the terminal; counts and codes only, never what was typed. */
 internal sealed interface TermNotice {
     /** Keys did not go in, or may not have: always told, also when the terminal is not on the display or has ended. */
-    val lostKeys: Boolean get() = this is NotSent || this is Uncertain || this is Pause
+    val lostKeys: Boolean get() = this is NotSent || this is Uncertain
 
     /** The screen is being loaded, keys are not sent. */
     data object Loading : TermNotice
 
-    /** Some keys were lost: the user is to stop typing for a moment and look. */
-    data object Pause : TermNotice
-
     /** Not sent: the connection is being renewed. */
     data object Healing : TermNotice
 
-    /** [count] keys did not go in, [code] of `CrpTermPty.REFUSED_CODES` (or the client's own, [CrdTabs.HEALING]) says why; [button]: only [CrdTermLink.proceed] goes on. */
+    /** [count] keys did not go in, [code] of `CrpTermPty.REFUSED_CODES` (or the client's own, as [CrdTabs.HEALING]) says why; [button]: only [CrdTermLink.proceed] goes on. */
     data class NotSent(val count: Int, val code: String, val button: Boolean) : TermNotice
 
     /** The last [count] keys may not have arrived. */

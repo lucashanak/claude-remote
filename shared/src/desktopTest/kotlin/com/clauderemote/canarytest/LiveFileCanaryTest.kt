@@ -1,6 +1,7 @@
 package com.clauderemote.canarytest
 
 import com.clauderemote.testsupport.LiveFileCanary
+import com.clauderemote.testsupport.NeedleSearch
 import com.clauderemote.testsupport.safeDeleteTree
 import java.io.File
 import java.nio.file.Files
@@ -438,6 +439,31 @@ class LiveFileCanaryTest {
             Files.createSymbolicLink(link.toPath(), File(live, ".claude/other.json").toPath())
         }
         assertTrue(e.message!!.contains("symlink target"), e.message)
+    }
+
+    /** Makes `~/.claude` of the fake live home, one of the roots the canary walks from, a symlink to a directory next to it. */
+    private fun rootAsSymlink(): File {
+        val link = File(live, ".claude")
+        val dir = File(live, "claude-a")
+        assertTrue(link.renameTo(dir))
+        Files.createSymbolicLink(link.toPath(), dir.toPath())
+        return link
+    }
+
+    @Test fun aWatchedRootThatIsASymlinkRetargetedFails() {
+        val link = rootAsSymlink()
+        val other = File(live, "claude-b").apply { mkdirs() }
+        val e = failure {
+            Files.delete(link.toPath())
+            Files.createSymbolicLink(link.toPath(), other.toPath())
+        }
+        assertTrue(e.message!!.contains("$link was modified") && e.message!!.contains("symlink target"), e.message)
+    }
+
+    @Test fun aWatchedRootThatIsASymlinkDeletedFails() {
+        val link = rootAsSymlink()
+        val e = failure { Files.delete(link.toPath()) }
+        assertTrue(e.message!!.contains("$link was deleted"), e.message)
     }
 
     @Test fun volatileLiveFilesMayChangeWithoutAFalseAlarm() {
@@ -962,6 +988,39 @@ class LiveFileCanaryTest {
         try { LiveFileCanary().guard(LiveFileCanary.newToken(), File(root, "h").apply { mkdirs() }, root) {} }
         finally { safeDeleteTree(root) }
     }
+
+    // ---- the token search: one pass for all needles answers like the plain comparison ----
+
+    private fun plainSearch(hay: ByteArray, needles: List<ByteArray>): Boolean =
+        needles.any { n -> (0..hay.size - n.size).any { at -> n.indices.all { hay[at + it] == n[it] } } }
+
+    @Test fun theNeedleSearchAnswersLikeThePlainComparisonOnRandomBytes() {
+        val rnd = java.util.Random(20261228)
+        var found = 0
+        val rounds = 60_000
+        repeat(rounds) { round ->
+            // few letters and short needles: near misses, overlaps and hits at both ends are common
+            val letters = 2 + rnd.nextInt(3)
+            fun bytes(n: Int) = ByteArray(n) { (rnd.nextInt(letters) * 85 - 128).toByte() }
+            val needles = List(1 + rnd.nextInt(4)) { bytes(1 + rnd.nextInt(9)) }
+            val hay = bytes(rnd.nextInt(40))
+            val want = plainSearch(hay, needles)
+            if (want) found++
+            assertEquals(want, NeedleSearch(needles).foundIn(hay), "round $round: ${needles.map { it.toList() }} in ${hay.toList()}")
+        }
+        assertTrue(found in rounds / 10..rounds * 9 / 10, "both answers are exercised: $found of $rounds")
+    }
+
+    @Test fun theNeedleSearchFindsEachNeedleAtEveryPosition() {
+        val needles = listOf("tok123456789", "b64-of-the-token-is-longer", "n\u0000u\u0000l\u0000").map { it.toByteArray() }
+        for (n in needles) for (at in 0..70) {
+            val hay = ByteArray(100) { 'x'.code.toByte() }
+            n.copyInto(hay, at)
+            assertTrue(NeedleSearch(needles).foundIn(hay), "${String(n)} at $at")
+            hay[at + n.size - 1] = '!'.code.toByte()
+            assertEquals(false, NeedleSearch(needles).foundIn(hay), "${String(n)} at $at without its last byte")
+        }
+    }
 }
 
 /**
@@ -1030,20 +1089,21 @@ class TmuxShimTest {
     @BeforeTest fun setUp() {
         base = Files.createTempDirectory("tmux-shim-test").toFile()
         fakeDir = File(base, "fake").apply { mkdirs() }
-        File(fakeDir, "tmux").apply { writeText("#!/bin/sh\necho REACHED \"$@\"\n"); setExecutable(true) }
+        File(fakeDir, "tmux").apply { writeText("#!/bin/sh\nprintf REACHED; printf ' <%s>' \"$@\"; echo\n"); setExecutable(true) }
     }
 
     @AfterTest fun tearDown() { safeDeleteTree(base) }
 
     /** Run the shim with EXACTLY [env] (nothing inherited), PATH = shim dir + fake tmux dir. */
     private fun run(env: Map<String, String>, vararg args: String): Pair<Int, String> {
-        val pb = ProcessBuilder(listOf(shim.absolutePath) + args).redirectErrorStream(true)
+        // `timeout`: a shim that calls itself for ever must fail the test, not hang it
+        val pb = ProcessBuilder(listOf("timeout", "20", shim.absolutePath) + args).redirectErrorStream(true)
         pb.environment().clear()
         pb.environment()["PATH"] = "${shim.parentFile.absolutePath}:${fakeDir.absolutePath}:/usr/bin:/bin"
         pb.environment().putAll(env)
         val p = pb.start()
         val out = p.inputStream.bufferedReader().readText()
-        assertTrue(p.waitFor(20, TimeUnit.SECONDS))
+        assertTrue(p.waitFor(30, TimeUnit.SECONDS))
         return p.exitValue() to out
     }
 
@@ -1070,6 +1130,7 @@ class TmuxShimTest {
         assertRefused(priv, "-S$liveSocket", "list-sessions")
         assertRefused(priv, "-uS", liveSocket, "list-sessions")
         assertRefused(priv, "-S", liveSocket, "list-sessions")
+        assertRefused(priv, "-S", File(base, "own").path, "-S", liveSocket, "list-sessions") // the last -S counts
         assertRefused(emptyMap(), "-L", "default", "list-sessions")
         assertRefused(mapOf("TMUX_TMPDIR" to base.path), "-L", "default", "list-sessions") // -L default is refused even with a private TMUX_TMPDIR
         assertRefused(emptyMap(), "-L", "other", "list-sessions")                         // another socket in the live directory
@@ -1108,11 +1169,209 @@ class TmuxShimTest {
         assertRefused(emptyMap(), "-S", "/tmp/tmux-$uid/../tmux-$uid/default", "list-sessions")
     }
 
+    /**
+     * tmux 3.5a resolves TMUX_TMPDIR with realpath(3) and takes /tmp without a word when that fails, so a directory nobody
+     * created yet means the LIVE server. The fake live directory keeps the shim's other check (the socket's directory is
+     * the live one) out of the way: only the check of TMUX_TMPDIR itself can refuse here.
+     */
+    @Test fun refusesATmuxTmpdirThatTmuxWouldReplaceWithTmp() {
+        val seam = mapOf("TMUX_SHIM_LIVE_DIR" to fakeLiveDir().path)
+        val file = File(base, "file").apply { writeText("") }
+        val program = File(base, "program").apply { writeText(""); setExecutable(true) } // passes a bare -x
+        val dangling = File(base, "dangling").apply { Files.createSymbolicLink(toPath(), File(base, "nowhere").toPath()) }
+        val unusable = mapOf(
+            "missing" to File(base, "missing").path,
+            "missing, then back up" to "${base.path}/missing/../",
+            "two paths in one value" to "${base.path}:${base.path}",
+            "a file" to file.path,
+            "an executable file" to program.path,
+            "under a file" to "${file.path}/x",
+            "dangling link" to dangling.path,
+            "relative" to "shared",
+            "relative to an existing directory" to ".",
+            "relative with a slash" to "./",
+            "a literal tilde" to "~/t",
+            "empty" to "",
+        )
+        for ((name, dir) in unusable) {
+            // an empty or malformed $TMUX does not name a socket, tmux goes on to TMUX_TMPDIR
+            for (tmux in listOf(emptyMap(), mapOf("TMUX" to ""), mapOf("TMUX" to ",1,0"))) {
+                assertUnusableTmpdir(name, seam + tmux + ("TMUX_TMPDIR" to dir), "list-sessions")
+            }
+            // -L wins over $TMUX and is looked up in TMUX_TMPDIR
+            val inTmux = seam + mapOf("TMUX_TMPDIR" to dir, "TMUX" to "${File(base, "s")},1,0")
+            assertUnusableTmpdir(name, inTmux, "-L", "mine", "list-sessions")
+            assertUnusableTmpdir(name, inTmux, "-Lmine", "list-sessions")
+            // a socket named by path, and the version, never look at TMUX_TMPDIR
+            assertAllowed(seam + ("TMUX_TMPDIR" to dir), "-S", File(base, "own").path, "new-session", "-d")
+            assertAllowed(inTmux, "list-sessions")
+            assertAllowed(seam + ("TMUX_TMPDIR" to dir), "-V")
+        }
+        assertUnusableTmpdir("unset", seam, "list-sessions")
+        assertUnusableTmpdir("unset", seam, "-L", "mine", "list-sessions")
+    }
+
+    @Test fun refusesATmuxTmpdirWithoutSearchPermission() {
+        org.junit.Assume.assumeTrue("SKIPPED: permissions do not bind root", uid != "0")
+        val seam = mapOf("TMUX_SHIM_LIVE_DIR" to fakeLiveDir().path)
+        val locked = File(base, "locked").apply { mkdirs() }
+        val inner = File(locked, "in").apply { mkdirs() }
+        assertTrue(locked.setExecutable(false, false))
+        try {
+            for (dir in listOf(locked, inner)) {
+                assertUnusableTmpdir(dir.name, seam + ("TMUX_TMPDIR" to dir.path), "list-sessions")
+                assertUnusableTmpdir(dir.name, seam + ("TMUX_TMPDIR" to dir.path), "-L", "mine", "list-sessions")
+            }
+        } finally {
+            locked.setExecutable(true, true)
+        }
+    }
+
+    private fun chmod(f: File, perms: String) =
+        Files.setPosixFilePermissions(f.toPath(), java.nio.file.attribute.PosixFilePermissions.fromString(perms))
+
+    /** A program [name] in the directory [dir] of the temp root; returns that directory, for a PATH. */
+    private fun program(dir: String, name: String, body: String): File =
+        File(File(base, dir).apply { mkdirs() }, name).apply { writeText("#!/bin/bash\n$body\n"); setExecutable(true) }.parentFile
+
+    /**
+     * tmux gets the resolved socket as -S and so never resolves TMUX_TMPDIR itself: a directory removed after the shim's
+     * check cannot turn into /tmp any more. The caller's own words follow unchanged.
+     */
+    @Test fun handsTmuxTheSocketItCheckedInsteadOfTmuxTmpdir() {
+        val dir = File(base, "with space").apply { mkdirs() }
+        val link = File(base, "link").apply { Files.createSymbolicLink(toPath(), dir.toPath()) }
+        val sockets = File(dir.canonicalFile, "tmux-$uid")
+        for (d in listOf(dir.path, link.path, "${dir.path}/./")) {
+            val env = mapOf("TMUX_TMPDIR" to d)
+            assertEquals(0 to "REACHED <-S> <$sockets/default> <-u> <new-session> <-d> <a  b> <>\n", run(env, "-u", "new-session", "-d", "a  b", ""))
+            assertEquals(0 to "REACHED <-S> <$sockets/my own> <-L> <my own> <ls>\n", run(env, "-L", "my own", "ls"))
+        }
+        val perms = java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(sockets.toPath()))
+        assertEquals("rwx------", perms, "as tmux creates it")
+        // a socket that does not come from TMUX_TMPDIR, and the version, go through as they are
+        val env = mapOf("TMUX_TMPDIR" to dir.path)
+        assertEquals(0 to "REACHED <-S> <$base/own> <ls>\n", run(env, "-S", "$base/own", "ls"))
+        assertEquals(0 to "REACHED <ls>\n", run(env + ("TMUX" to "$base/own,1,0"), "ls"))
+        assertEquals(0 to "REACHED <-V>\n", run(env, "-V"))
+    }
+
+    /** tmux judges `tmux-<uid>` only without -S, so the shim must do it: the same verdict, words and exit code. */
+    @Test fun judgesTheSocketDirectoryAsTmuxWould() {
+        val env = mapOf("TMUX_TMPDIR" to base.path)
+        val sockets = File(base.canonicalFile, "tmux-$uid")
+        val elsewhere = File(base, "elsewhere").apply { mkdirs() }
+        Files.createSymbolicLink(sockets.toPath(), elsewhere.toPath())
+        assertEquals(1 to "$sockets is not a directory\n", run(env, "ls"))
+        Files.delete(sockets.toPath())
+        sockets.writeText("")
+        assertEquals(1 to "$sockets is not a directory\n", run(env, "ls"))
+        Files.delete(sockets.toPath())
+        sockets.mkdirs()
+        for (perms in listOf("rwxr-xr-x", "rwx-----x", "rwx----w-", "rwx---r--")) {
+            chmod(sockets, perms)
+            assertEquals(1 to "directory $sockets has unsafe permissions\n", run(env, "-L", "mine", "ls"), perms)
+        }
+        for (perms in listOf("rwxrwx---", "rwx------")) { chmod(sockets, perms); assertAllowed(env, "ls") }
+        // somebody else's directory: without a second user only stat's answer can be faked
+        val path = "${program("foreign", "stat", "echo '4242 700 directory'")}:$fakeDir:/usr/bin:/bin"
+        assertEquals(1 to "directory $sockets has unsafe permissions\n", run(env + ("PATH" to path), "ls"))
+    }
+
+    /** The directory goes away in the middle of the shim: an error, and the shim must not bring it back. */
+    @Test fun aTmuxTmpdirRemovedWhileTheShimRunsIsRefused() {
+        val dir = File(base, "gone").apply { mkdirs() }
+        val tools = program("tools", "mkdir", "/bin/mv '$dir' '$base/away'\nexec /bin/mkdir \"$@\"")
+        val (rc, out) = run(mapOf("TMUX_TMPDIR" to dir.path, "PATH" to "$tools:$fakeDir:/usr/bin:/bin"), "ls")
+        assertEquals(97, rc, out)
+        assertTrue("REACHED" !in out && !dir.exists() && File(base, "away").exists(), out)
+    }
+
+    /** `[ -d ]` holds and realpath(3) fails: the cwd of a process whose directory was removed. */
+    @Test fun refusesATmuxTmpdirThatIsADirectoryWithoutAPath() {
+        val dir = File(base, "d").apply { mkdirs() }
+        val pb = ProcessBuilder("bash", "-c", "echo in; read -r _; TMUX_TMPDIR=/proc/$$/cwd exec '$shim' ls").directory(dir).redirectErrorStream(true)
+        pb.environment().clear()
+        pb.environment()["PATH"] = "$fakeDir:/usr/bin:/bin"
+        val p = pb.start()
+        val reader = p.inputStream.bufferedReader()
+        assertEquals("in", reader.readLine())
+        Files.delete(dir.toPath())
+        p.outputStream.use { it.write('\n'.code) }
+        val out = reader.readText()
+        assertTrue(p.waitFor(20, TimeUnit.SECONDS))
+        assertEquals(97, p.exitValue(), out)
+        assertTrue("cannot be resolved" in out, out)
+        // $( ) drops the newline at the end of a name: never the neighbour's directory instead
+        File(base, "n").mkdirs(); File(base, "n\n").mkdirs()
+        assertUnusableTmpdir("newline", mapOf("TMUX_TMPDIR" to "$base/n\n"), "ls")
+    }
+
+    @Test fun refusesAHardLinkToALiveSocket() {
+        val live = fakeLiveDir()
+        val seam = mapOf("TMUX_SHIM_LIVE_DIR" to live.path, "TMUX_TMPDIR" to base.path)
+        val sockets = File(base, "tmux-$uid").apply { mkdirs() }
+        chmod(sockets, "rwx------")
+        for (name in listOf("default", "other")) {
+            val socket = File(live, name).apply { writeText("") }
+            val link = File(sockets, "hard-$name").apply { Files.createLink(toPath(), socket.toPath()) }
+            assertEquals(97, run(seam, "-S", link.path, "ls").first, name)
+            assertEquals(97, run(seam, "-L", link.name, "ls").first, name)
+            assertEquals(97, run(seam + ("TMUX" to "$link,1,0"), "ls").first, name)
+        }
+        assertAllowed(seam, "-L", "mine", "ls")
+    }
+
+    /** Whatever the shim needs and does not have, or the environment bends, ends in a refusal. */
+    @Test fun refusesAnEnvironmentItCannotWorkIn() {
+        val priv = mapOf("TMUX_TMPDIR" to base.path)
+        val wrongId = "${program("wrong-id", "id", "echo 4242")}:$fakeDir:/usr/bin:/bin"
+        assertEquals(97, run(mapOf("PATH" to wrongId, "TMUX" to "$liveSocket,1,0"), "ls").first, "a wrong id(1)")
+        assertEquals(97, run(priv + ("BASHOPTS" to "nocasematch"), "-C", "-S", liveSocket, "ls").first, "nocasematch")
+        for (flag in listOf("-S", "-L", "-uS")) assertEquals(97, run(priv, flag, "", "ls").first, "an empty $flag")
+        for (missing in shimTools) {
+            val env = priv + ("PATH" to "${tools("without-$missing", shimTools - missing)}:$fakeDir")
+            for (args in listOf(arrayOf("ls"), arrayOf("-S", "$base/own", "ls"), arrayOf("-V"))) {
+                val (rc, out) = run(env, *args)
+                assertEquals(97, rc, "without $missing: $out")
+                assertTrue("no $missing on PATH" in out, out)
+            }
+        }
+    }
+
+    private val shimTools = listOf("realpath", "dirname", "mkdir", "stat")
+
+    /** A PATH entry with [names] only: /usr/bin itself may hold a real tmux. */
+    private fun tools(dir: String, names: List<String>): File {
+        for (t in names) program(dir, t, "exec /usr/bin/$t \"$@\"")
+        return File(base, dir)
+    }
+
+    @Test fun skipsOtherCopiesOfItselfOnPath() {
+        val copy = File(File(base, "copy").apply { mkdirs() }, "tmux").apply { writeBytes(shim.readBytes()); setExecutable(true) }
+        File(File(base, "copy-link").apply { mkdirs() }, "tmux").apply { Files.createSymbolicLink(toPath(), copy.toPath()) }
+        val path = "$base/copy:${shim.parentFile.absolutePath}:$base/copy-link:${tools("tools", shimTools)}"
+        assertAllowed(mapOf("TMUX_TMPDIR" to base.path, "PATH" to "$path:$fakeDir"), "ls")
+        assertEquals(127, run(mapOf("TMUX_TMPDIR" to base.path, "PATH" to path), "ls").first, "only shims on PATH")
+    }
+
+    private fun assertUnusableTmpdir(name: String, env: Map<String, String>, vararg args: String) {
+        val (rc, out) = run(env, *args)
+        assertEquals(97, rc, "TMUX_TMPDIR $name: env=$env args=${args.toList()} out=$out")
+        assertTrue("REACHED" !in out, "the real tmux was reached: $out")
+        assertTrue("refusing: TMUX_TMPDIR '${env["TMUX_TMPDIR"].orEmpty()}'" in out, out)
+    }
+
     @Test fun letsAPrivateSocketThrough() {
         assertAllowed(mapOf("TMUX_TMPDIR" to base.path), "list-sessions")
         assertAllowed(emptyMap(), "-S", File(base, "sock/tmux-$uid/default").path, "new-session", "-d")
         assertAllowed(mapOf("TMUX_TMPDIR" to base.path), "-L", "mine", "ls")
         assertAllowed(mapOf("TMUX" to "${File(base, "s")},1,0"), "ls")
+        // a colon belongs to the name of the directory, and a link to a private directory is as good as the directory
+        val colon = File(base, "a:b").apply { mkdirs() }
+        assertAllowed(mapOf("TMUX_TMPDIR" to colon.path), "ls")
+        val link = File(base, "link").apply { Files.createSymbolicLink(toPath(), colon.toPath()) }
+        assertAllowed(mapOf("TMUX_TMPDIR" to link.path), "-L", "mine", "ls")
         assertAllowed(emptyMap(), "-V")
     }
 

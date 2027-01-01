@@ -219,6 +219,43 @@ class RenameUncertainTest {
     }
 
     /**
+     * A rename to an alias that is a format. The name the app builds (as App.renameTab does) holds none (a plain `#`
+     * stays), and it is the one name everywhere: in the rename, in the check, in the tab and in the store; the alias
+     * stays as typed and builds the same name again. A tab whose session is called `#(…)` (made outside the app) is addressed by that name.
+     */
+    @Test fun aRenameToAFormatKeepsOneNameEverywhere() {
+        storage.addServer(server)
+        val o = orchestrator()
+        val old = "claude-box-x#(id)"
+        val alias = "a#(touch x)#{pid} C#"
+        fun built() = com.clauderemote.model.TmuxNameParser.build(server.name, "/w/p#(id)", false, alias)
+        val new = built()
+        assertEquals("claude-box-p_(id)--a_(touch-x)_{pid}-C#", new)
+        val box = Box(mutableSetOf(old), CopyOnWriteArrayList())
+        o.connectionRegistry.remoteExec = box
+        o.connectionRegistry.execSessions = NoTransport
+        val tab = ClaudeSession(
+            id = "t1", server = server, folder = "/w/p#(id)", mode = ClaudeMode.NORMAL, model = ClaudeModel.DEFAULT,
+            tmuxSessionName = old, connectionType = ConnectionType.SSH, status = SessionStatus.ACTIVE,
+            claudeSessionId = "0f6c2a4e-1b2c-4d5e-8f90-123456789abc",
+        ).also { tabs.addTab(it); sessions.upsert(SessionStorage.fromClaudeSession(it)) }
+        assertEquals(old, sessions.load().single().tmuxSessionName, "a stored name stays what the session is called")
+        runBlocking { withTimeout(20_000) { o.renameTmuxSession("t1", old, new, alias = alias) } }
+        assertEquals(old, tabs.getTab("t1")!!.tmuxSessionName, "no answer yet")
+        box.checkAnswers = true
+        o.reconnectShellSeam = { BudgetFixture.connectedManager(storage, FakeSession()) }
+        o.tmuxCommandSeam = { s, _, _ -> box.events += "attach ${s.tmuxSessionName}"; true }
+        runBlocking { withTimeout(60_000) { o.autoReconnect(tab, {}) } }
+        assertEquals(listOf("$old>$new"), box.renames.toList())
+        assertEquals(setOf("$old>$new"), box.checks.toSet())
+        assertTrue("attach $new" in box.events, "${box.events}")
+        assertEquals(new, tabs.getTab("t1")!!.tmuxSessionName)
+        assertEquals(new, sessions.load().single().tmuxSessionName, "stored")
+        assertEquals(alias, tabs.getTab("t1")!!.alias, "the alias as typed")
+        assertEquals(new, built(), "which builds the same name again")
+    }
+
+    /**
      * The check gets no answer at the reconnect either: no attach, no Rebuild, no launch — the attempt fails and the
      * tab keeps the old name. Once the server answers, the reconnect button attaches the new name. D18: before kolo 4
      * the attempt sent the old name to the decision.

@@ -201,10 +201,10 @@ class WaitingAndUsageWatchTest(Base):
         self.assertIn("už teď čeká", self.task("watch", "waiting", TARGET)[2])
 
     def test_usage_fires_below_and_never_on_stale_data(self):
-        self.fx.usage("hanakl@nekrachni.cz", 80, 50)
-        wid = self.watch("usage", "nekrachni", "50")
+        self.fx.usage("havell@nordlicht.xx", 80, 50)
+        wid = self.watch("usage", "nordlicht", "50")
         w = self.worker()
-        acct = "hanakl@nekrachni.cz"
+        acct = "havell@nordlicht.xx"
         self.tick(w, usage={acct: {"fiveHour": 40.0, "ageS": 3600}})
         self.assertEqual(self.state_of(wid), "open")  # an hour-old number is not "klesl"
         self.tick(w, usage={acct: {"fiveHour": 55.0, "ageS": 10}})
@@ -213,13 +213,13 @@ class WaitingAndUsageWatchTest(Base):
         self.assertEqual(self.state_of(wid), "fired")
 
     def test_usage_refusals(self):
-        self.fx.usage("hanakl@nekrachni.cz", 20, 50)
-        self.fx.usage("lukas-kontexta-cz", 20, 50)
-        self.assertIn("už teď je", self.task("watch", "usage", "nekrachni", "50")[2])
+        self.fx.usage("havell@nordlicht.xx", 20, 50)
+        self.fx.usage("libor-korvetta-xx", 20, 50)
+        self.assertIn("už teď je", self.task("watch", "usage", "nordlicht", "50")[2])
         self.assertIn("neznám", self.task("watch", "usage", "gmail", "50")[2])
-        self.assertIn("1 až 100", self.task("watch", "usage", "nekrachni", "500")[2])
-        self.assertEqual(self.task("watch", "usage", "nekrachni", "50", "--week")[0], 0)  # 7d is at 50: not below
-        self.assertIn("už teď je", self.task("watch", "usage", "nekrachni", "60", "--week")[2])
+        self.assertIn("1 až 100", self.task("watch", "usage", "nordlicht", "500")[2])
+        self.assertEqual(self.task("watch", "usage", "nordlicht", "50", "--week")[0], 0)  # 7d is at 50: not below
+        self.assertIn("už teď je", self.task("watch", "usage", "nordlicht", "60", "--week")[2])
 
     def test_expiry_dedupe_unwatch(self):
         self.status(**{TARGET: {"state": "busy"}})

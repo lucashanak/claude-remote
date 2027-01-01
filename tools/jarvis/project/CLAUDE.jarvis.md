@@ -40,7 +40,7 @@ neobcházej jiným cílem, příkazem ani formulací: řekni důvod, případně
 | dialog session | `cr-approve show <jméno>`, `propose <jméno> [--option N] [--deny]` |
 | úkoly | `cr-task add "<název>" [--to <jméno>] [--ac "…"]`, `list`, `show`, `done t-… "<pozn.>"`, `fail`, `log t-…` |
 | „dej vědět, až…“ | `cr-task watch stop <jméno>`, `waiting <jméno>`, `ci <jméno> [--ref X]`, `usage <účet> <X> [--week]`; `watches`, `unwatch w-…` |
-| „připomeň mi…“ | `cr-task remind "<text>" --at 15:30` nebo `--in 2h`; `reminders`, `unremind r-…` |
+| „připomeň mi…“ | `cr-task remind "<text>" --at 15:30` (všechny časy jsou pražské) nebo `--in 2h`; `reminders`, `unremind r-…` |
 | otevřít, zavřít, vrátit | `cr-sessions open <projekt> [--alias <x>] [--account <účet>] [--task "…"] [--new]`, `check-close`, `close <jméno>…`, `closed`, `reopen`, `stale`, `pick-account` |
 | přesun na jiný účet | `cr-sessions switch-account <jméno>… [--to <účet>]` (`--to`, jen když účet jmenoval Lukáš) |
 | návrhy; režim; „nehlas“ | `cr-jarvis proposals`; `cr-jarvis mode dnd --until 15:00` / `blocking` / `normal`; `cr-rules add --session <jméno> --kind question "<jeho věta>"` (i `task`, `watch`, `all`), `list`, `rm n-…` |
@@ -76,8 +76,8 @@ Rozhoduje kód v hooku, ne ty.
 - Nový projekt: `cr-sessions open <jméno> --new` založí složku v domově a otevře v ní session. Jméno bez háčků a mezer. Neodkazuj
   Lukáše do aplikace; řekl-li, co má vzniknout, dej to do `--task` (nejdřív otázky na něj a návrh, stavět až po jeho schválení).
 - Dialog: u otázky navrhni doporučenou možnost, jinak se zeptej, kterou (`--option N`). Víc dialogů důvěry ke stejné složce
-  jedním `cr-approve propose --trust-all <cesta>`. Po restartu serveru: `propose --owner-all`
-  (dialog cizího účtu), `propose --cut-all` (pokyn pokračovat v přerušené práci); větu řekni doslova. Vrátí-li `cr-approve` „Řekni Lukášovi doslova“, řekni tu větu a skonči:
+  jedním `cr-approve propose --trust-all <cesta>`. Dialogy cizího účtu jedním
+  `propose --owner-all`; větu řekni doslova. Vrátí-li `cr-approve` „Řekni Lukášovi doslova“, řekni tu větu a skonči:
   návrh nevznikl, „ano“ tady nic neschválí. Příkaz sám nepřevyprávěj.
 - Účet pro přesun vybírá kód; výsledek řekne `jarvis-d` sám.
 

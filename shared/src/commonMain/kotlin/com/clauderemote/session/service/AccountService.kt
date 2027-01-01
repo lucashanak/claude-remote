@@ -3,6 +3,8 @@ package com.clauderemote.session.service
 import com.clauderemote.connection.SshSessionHelper
 import com.clauderemote.model.ClaudeAccount
 import com.clauderemote.session.ClaudeConfig
+import com.clauderemote.session.service.crp.layer.CrpFirst
+import com.clauderemote.session.service.crp.layer.TaggedExec
 import com.clauderemote.storage.ServerStorage
 import com.clauderemote.util.FileLogger
 import com.jcraft.jsch.Session
@@ -77,7 +79,9 @@ internal class AccountService(
      */
     suspend fun listAccountsQuick(serverId: String): List<ClaudeAccount> = withContext(Dispatchers.IO) {
         val out = try {
-            withServerSession(serverId) { sess -> execReadWithWatchdog(sess, LIST_ACCOUNTS_QUICK_CMD, totalMs = 10_000) }
+            CrpFirst.read(serverId, TaggedExec.ACCOUNTS_LIST, LIST_ACCOUNTS_QUICK_CMD, totalMs = 10_000) { leftMs ->
+                withServerSession(serverId) { sess -> execReadWithWatchdog(sess, LIST_ACCOUNTS_QUICK_CMD, totalMs = leftMs) }
+            }
         } catch (e: Exception) {
             FileLogger.error(TAG, "listAccountsQuick failed for $serverId: ${e.message}", e)
             null
@@ -145,7 +149,7 @@ internal class AccountService(
      * the pasted code back, exactly as it already does for in-session `/login`.
      */
     suspend fun startLogin(serverId: String, slug: String): Boolean = withContext(Dispatchers.IO) {
-        if (!isUsableSlug(slug)) {
+        if (!isLoginSlug(slug)) {
             FileLogger.error(TAG, "startLogin refused: bad slug '$slug'", null)
             return@withContext false
         }
@@ -193,7 +197,7 @@ internal class AccountService(
      * and to see the `Paste code here if prompted >` prompt appear.
      */
     suspend fun readLoginScreen(serverId: String, slug: String): String? = withContext(Dispatchers.IO) {
-        if (!isUsableSlug(slug)) return@withContext null
+        if (!isLoginSlug(slug)) return@withContext null
         val name = loginTmuxName(slug)
         try {
             val out = withServerSession(serverId) { sess ->
@@ -286,8 +290,9 @@ internal class AccountService(
         withContext(Dispatchers.IO) {
             if (tmuxSessionName.isBlank()) return@withContext SessionAccountReading.Unknown
             val out = try {
-                withServerSession(serverId) { sess ->
-                    execReadWithWatchdog(sess, sessionAccountCmd(tmuxSessionName), totalMs = 10_000)
+                val cmd = sessionAccountCmd(tmuxSessionName)
+                CrpFirst.read(serverId, TaggedExec.PANE_PROBE, cmd, totalMs = 10_000, negative = RemoteOpsService.PANE_ANSWERS) { leftMs ->
+                    withServerSession(serverId) { sess -> execReadWithWatchdog(sess, cmd, totalMs = leftMs) }
                 }
             } catch (e: Exception) {
                 FileLogger.error(TAG, "readSessionAccountSlug($tmuxSessionName) failed: ${e.message}", e)
@@ -313,7 +318,7 @@ internal class AccountService(
      */
     suspend fun submitLoginCode(serverId: String, slug: String, code: String): Boolean =
         withContext(Dispatchers.IO) {
-            if (!isUsableSlug(slug) || code.isBlank()) return@withContext false
+            if (!isLoginSlug(slug) || code.isBlank()) return@withContext false
             try {
                 withServerSession(serverId) { sess ->
                     execReadWithWatchdog(sess, submitCodeCmd(slug, code), totalMs = 10_000)
@@ -330,7 +335,7 @@ internal class AccountService(
      * Absent pane counts as success.
      */
     suspend fun cancelLogin(serverId: String, slug: String): Boolean = withContext(Dispatchers.IO) {
-        if (!isUsableSlug(slug)) return@withContext false
+        if (!isLoginSlug(slug)) return@withContext false
         try {
             withServerSession(serverId) { sess ->
                 execReadWithWatchdog(
@@ -388,6 +393,9 @@ internal class AccountService(
             !slug.contains('/') &&
             !slug.contains("..") &&
             SLUG_CHARS.matches(slug)
+
+    /** A slug whose login may be run: also `default`, which signs in to `~/.claude` itself and needs no dir of ours. */
+    private fun isLoginSlug(slug: String): Boolean = slug == ClaudeAccount.DEFAULT_SLUG || isUsableSlug(slug)
 
     internal companion object {
         private const val BLOCK_MARKER = "==="

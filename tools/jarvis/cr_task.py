@@ -12,7 +12,8 @@
     cr-task watches [--all] [--json] [--say]                              open watches (--all: also fired/expired)
     cr-task unwatch <w-id>
     cr-task log [<t-id>] [--since 24h] [--json] [--say]                   the audit: tasks, mail, watches
-    cr-task remind "<text>" --at HH:MM | --in 2h                          F3: a reminder, told by jarvis-d (app alert)
+    cr-task remind "<text>" --at HH:MM | --at "YYYY-MM-DD HH:MM" | --in 2h  F3: a reminder, told by jarvis-d (app alert);
+                                                                          Prague time; Jarvis up to 7 days ahead, Lukáš up to 400
     cr-task reminders [--all] [--json]                                    open reminders (--all: also fired/cancelled)
     cr-task unremind <r-id>
     cr-task nudge <t-id>                                                  F5c, Jarvis without "ano": a code-written
@@ -39,7 +40,6 @@ import fcntl
 import json
 import os
 import sys
-import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import jarvislib as J  # noqa: E402
@@ -173,14 +173,9 @@ AUTO_DAY_MAX = 10
 NUDGE_FIXABLE = ("nový commit", "push", "zelené CI (je červené")
 
 
-def midnight(now):
-    lt = time.localtime(now / 1000)
-    return int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1)) * 1000)
-
-
 def auto_today(env, now):
-    """Watches and reminders Jarvis created by himself (by = jarvis-auto) since local midnight."""
-    since = midnight(now)
+    """Watches and reminders Jarvis created by himself (by = jarvis-auto) since Prague midnight."""
+    since = J.midnight(now)
     n = sum(1 for e in JW.Watches(env).events() if e.get("ev") == "add" and e.get("by") == M.AUTO_BY and e["at"] >= since)
     n += sum(1 for e in JA.Reminders(env).lines() if e.get("ev") == "add" and e.get("by") == M.AUTO_BY
              and J._int(e.get("at")) >= since)
@@ -346,7 +341,7 @@ def _usage_watch(env, a, now):
     try:
         below = int(a.value)
     except (TypeError, ValueError):
-        raise Refused("cr-task watch usage <účet> <procenta>, např. usage nekrachni 50")
+        raise Refused("cr-task watch usage <účet> <procenta>, např. usage nordlicht 50")
     if not 1 <= below <= 100:
         raise Refused("procenta jsou 1 až 100")
     usage = J.read_usage(env, now)
@@ -374,18 +369,21 @@ def cmd_remind(env, a, now, by, m=None):
         if not lp.get("id") or not at or not (-60000 <= now - at <= M.PROMPT_FRESH_MS):
             raise Refused("připomínku zakládáš jen na čerstvý Lukášův pokyn (do 10 minut)")
     if bool(a.at) == bool(getattr(a, "in_")):
-        raise Refused("řekni jedno: --at HH:MM, nebo --in 2h")
+        raise Refused("řekni jedno: --at HH:MM (nebo --at \"YYYY-MM-DD HH:MM\"), nebo --in 2h")
     try:
-        due = JA.parse_at(a.at, now) if a.at else now + JA.parse_in(a.in_)
+        due = JA.parse_at(a.at, now, dated=True) if a.at else now + JA.parse_in(a.in_)
     except ValueError as e:
         raise Refused(str(e))
-    if due - now > JA.REMIND_MAX_MS:
-        raise Refused("připomínka nejvýš 7 dní dopředu")
+    ahead, room = (JA.REMIND_LUKAS_MAX_MS, JA.REMIND_LUKAS_OPEN) if by == "lukas" else (JA.REMIND_MAX_MS, 50)
+    if due - now > ahead:
+        raise Refused(f"připomínka nejvýš {ahead // 86400000} dní dopředu")
     store = JA.Reminders(env)
 
     def guard(rs):
-        if sum(1 for r in rs.values() if r["state"] == "open") >= 50:
-            return "už je 50 čekajících připomínek; nějakou zruš: cr-task unremind r-…"
+        # Jarvis's 50 are his own ones: Lukáš's many (by voice) must not take his room, nor his theirs beyond the total
+        open_ = [r for r in rs.values() if r["state"] == "open"]
+        if len(open_) >= JA.REMIND_LUKAS_OPEN or sum(1 for r in open_ if by == "lukas" or r.get("by") != "lukas") >= room:
+            return f"už je {room} čekajících připomínek; nějakou zruš: cr-task unremind r-…"
         if lp and sum(1 for e in store.lines() if e.get("ev") == "add" and e.get("prompt") == lp.get("id")) >= 3:
             return "na jeden Lukášův pokyn nejvýš 3 připomínky"
         return None

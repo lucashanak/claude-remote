@@ -45,7 +45,7 @@ class DialogCardDrawTest {
         val acts = mutableListOf<DialogAct>()
         var terminal = 0
 
-        fun draw(w: Int = 360, h: Int = 800, font: Float = 1f, block: DrawnScreen.(Card) -> Unit) = DrawnScreen(w, h, font) {
+        fun draw(w: Int = 360, h: Int = 800, font: Float = 1f, block: DrawnScreen.(Card) -> Unit) = DrawnScreen(w, h, font, FrameTime()) {
             CRTheme(AppearanceState()) {
                 Box(Modifier.fillMaxSize().background(CRTheme.colors.bg).verticalScroll(rememberScrollState()).padding(12.dp)) {
                     dialogCardSlot(this@Card.state, this@Card.online, { _, act -> acts += act }, { terminal++ })!!.content()
@@ -89,15 +89,12 @@ class DialogCardDrawTest {
         assertEquals(listOf<DialogAct>(DialogAct.Yes), card.acts, "a new hold does")
     }
 
-    /** The dialog [next] takes no tap at once. A machine too slow to look within its half a second gets another one of the same. */
+    /** The dialog [next] takes no tap for its first half a second. */
     private fun DrawnScreen.arrives(card: Card, next: Open, vararg buttons: String) {
-        for (i in 0 until 50) {
-            val t0 = System.nanoTime()
-            card.state = if (i == 0) next else next.copy(token = next.token.copy(event = "ask 10$i", print = "again $i")); settle(20)
-            val on = buttons.filter { enabled(it) }
-            if (System.nanoTime() - t0 < 400_000_000L) return assertEquals(emptyList(), on, "$next")
-        }
-        error("too slow to see it")
+        card.state = next; settle(20)
+        assertEquals(emptyList(), buttons.filter { enabled(it) }, "$next")
+        settle(200)
+        assertEquals(emptyList(), buttons.filter { enabled(it) }, "still, 0.4 s after it came: $next")
     }
 
     @Test fun aTapMeantForTheLastDialogDoesNotReachTheNewOne() = Card(fixture("write")).draw { card ->
@@ -269,7 +266,7 @@ class DialogCardDrawTest {
 
     // ---- in the chat
 
-    private fun chat(entries: List<TranscriptEntry>, state: DialogCardState?, activity: SessionActivity, block: DrawnScreen.() -> Unit) = DrawnScreen(500, 900) {
+    private fun chat(entries: List<TranscriptEntry>, state: DialogCardState?, activity: SessionActivity, block: DrawnScreen.() -> Unit) = DrawnScreen(500, 900, clock = FrameTime()) {
         CRTheme(AppearanceState()) {
             TranscriptView(
                 entries, Modifier.fillMaxSize().background(CRTheme.colors.bg), claudeSessionId = "s", activity = activity,

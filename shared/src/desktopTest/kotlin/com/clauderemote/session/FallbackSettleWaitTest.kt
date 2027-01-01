@@ -584,7 +584,7 @@ class FallbackSettleWaitTest {
 
     /**
      * Q5 (VT-2, V02): the tab fallback is Stage A by another route — CRP says "NO", the exec transport is not up, the tab
-     * answers a clear "YES": the caller gets YES and the tag rides Stage A on this server from now on (parity).
+     * answers a clear "YES": the caller gets YES, and after the second time in a row the tag rides Stage A on this server from now on (parity).
      */
     @Test fun aClearYesOfTheTabFallbackContradictsTheDaemon() = runBlocking {
         val o = setup(exec = true) { AnswersWith("YES") }
@@ -595,6 +595,13 @@ class FallbackSettleWaitTest {
                 tag = com.clauderemote.session.service.crp.layer.TaggedExec.HAS_SESSION,
                 crpNegative = com.clauderemote.session.service.crp.layer.TaggedExec.NEGATIVE_NO)
             assertEquals("YES", out?.trim(), "the tab's answer")
+            assertTrue(!com.clauderemote.session.service.crp.layer.CrpProcessState.isParityOff(server.id,
+                com.clauderemote.session.service.crp.layer.TaggedExec.HAS_SESSION), "once may be a change in between")
+            answerLater(c, 0, out = "NO\n")
+            val ran = o.connectionRegistry.execRun(server.id, "has", totalMs = 3_000,
+                tag = com.clauderemote.session.service.crp.layer.TaggedExec.HAS_SESSION,
+                crpNegative = com.clauderemote.session.service.crp.layer.TaggedExec.NEGATIVE_NO)
+            assertEquals("YES", ran?.stdout?.trim(), "execRun counts its tab's answer as well")
             assertTrue(com.clauderemote.session.service.crp.layer.CrpProcessState.isParityOff(server.id,
                 com.clauderemote.session.service.crp.layer.TaggedExec.HAS_SESSION), "the tag is off on this server")
         }

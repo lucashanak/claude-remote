@@ -131,7 +131,7 @@ func TypeByName(name string) (Type, bool) {
 var intFields = set("hi", "at", "seq", "iseq", "tseq", "f", "o", "t", "maxFrame", "cols", "rows", "part", "att", "id", "ms",
 	"to", "from", "now", "pingMs", "retryMs", "min", "max", "exp", "gen", "n")
 var strFields = set("st", "ep", "sid", "dev", "link", "ie", "code", "re", "tag", "cmd", "m", "wid", "u", "enc", "reason",
-	"state", "app", "srv", "conn", "inGen", "owner", "via", "orig", "rule", "msg", "k", "marker")
+	"state", "app", "srv", "conn", "inGen", "owner", "via", "orig", "rule", "msg", "k", "marker", "see", "saw", "sum")
 
 // resume has no type here: in HELLO it is an object.
 var boolFields = set("fg", "ok", "last", "more", "reset", "redraw", "active", "painted", "quiet", "renew")
@@ -165,6 +165,8 @@ const (
 	EBusy    = "E_BUSY"
 	EOutput  = "E_OUTPUT"
 	ETimeout = "E_TIMEOUT"
+	// EExpired: a write of FeatRpcCmd came behind its `exp`; nothing was started (vector 68)
+	EExpired = "E_EXPIRED"
 	// Input of FeatInOnce (vectors 46-50). refused: not one byte went into the pane (with it also E_IN_UNSUPPORTED,
 	// E_NO_SESSION, E_TMUX_SOCKET, E_BUSY, E_OFF, E_SHUTDOWN).
 	EInSize    = "E_IN_SIZE"
@@ -186,6 +188,9 @@ const (
 	MaxInBlob  = 32768 // the Enter included; over it refused E_IN_SIZE
 )
 
+// FeatRpcCmd: the small commands of the app over `rpc exec` (batch B7, vectors 65-69), offered only together with rpc.exec.
+const FeatRpcCmd = "rpc.cmd"
+
 // Feature term.pty (batch B7, vectors 51-64): the terminal of a tab, one subscription = one gen.
 const (
 	FeatTermPty = "term.pty"
@@ -199,10 +204,28 @@ const (
 	// TINACK refused, next to E_PANE_MODE, E_BUSY, the E_IN_* and the codes that end the gen; unknown is E_TIMEOUT or
 	// E_IN_PARTIAL.
 	ETermLocked = "E_TERM_LOCKED"
+	ETermSeen   = "E_TERM_SEEN" // of FeatTermSee
 	ETermScroll = "E_TERM_SCROLL"
 	ETermPane   = "E_TERM_PANE"
 	ETermHalt   = "E_TERM_HALT"
 	ETermGen    = "E_TERM_GEN"
+)
+
+// FeatTermSee (vectors 70, 71), offered only together with term.pty: TIN.see of a k or p says what the client's display showed
+// when the user typed it. It goes in only while the screen of the pane still shows that, else refused E_TERM_SEEN.
+const (
+	FeatTermSee = "term.see"
+	SeeBox      = "box"    // Claude's input box
+	SeeNone     = "none"   // neither the box nor a dialog
+	SeeDialog   = "dialog" // the dialog TIN.sum is of, with the rows of TIN.saw
+	SeePart     = "part"   // the same of a dialog whose top edge is out of sight: what is on the screen of it
+)
+
+// TIN.saw are rows of a dialog, each its words (ASCII letters and digits) with one space between: so many bytes and rows at most. tmux
+// takes them in one format, and that has a limit of its own.
+const (
+	MaxTermSaw     = 1024
+	MaxTermSawRows = 16
 )
 
 // INACK.st of in.once; TINACK.st of term.pty is one of the first three.

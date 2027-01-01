@@ -20,7 +20,6 @@ import os
 import re
 import subprocess
 import tempfile
-import time
 
 import jarvislib as J
 
@@ -651,7 +650,7 @@ def audit(env, since_ms, task=None):
             who = WHO.get(e.get("by"))
         elif ev == "auto":
             text = {"resume": "pokračuj po limitu", "nudge": "popohnání k úkolu", "push": "popohnání ke schválenému cíli",
-                    "goal": "oznámení schváleného cíle"}.get(e.get("kind"), e.get("kind") or "")
+                    "goal": "oznámení schváleného cíle", "restart": "pokračování po restartu"}.get(e.get("kind"), e.get("kind") or "")
             who = WHO.get(e.get("by"))
         else:
             who = None  # "Jarvis navrhl", "Lukáš řekl ano": the actor is in the words already
@@ -750,7 +749,7 @@ def write_audit(out, rows, a, span):
         out.write(audit_say(rows, span_cz(span)) + "\n")
     else:
         def hm(ms):
-            return time.strftime("%d.%m. %H:%M", time.localtime(ms / 1000))
+            return J.local(ms).strftime("%d.%m. %H:%M")
         out.write(f"[audit · {span_cz(span)}: {M.DATA_NOTE}]\n"
                   + ("\n".join(audit_line(r, hm) for r in rows[-200:]) or "nic") + "\n")
 

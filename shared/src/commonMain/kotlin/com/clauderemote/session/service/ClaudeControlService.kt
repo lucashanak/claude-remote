@@ -91,7 +91,7 @@ internal class ClaudeControlService(
     }
 
     fun sendInput(sessionId: String, data: String) {
-        if (CrpTermKeys.hovers(data)) hover(sessionId, data) else typeUser(sessionId, data)
+        if (CrpTermKeys.hovers(data)) hover(sessionId, data) else typeUser(sessionId, data, hold = !dialogOpen(sessionId), typed = true)
     }
 
     /** The pointer rests or moves over the terminal: nobody types. Nothing waits for it, no state changes, and nothing tells of a lost one. */
@@ -100,8 +100,11 @@ internal class ClaudeControlService(
         registry.crdTabs?.hovers(sessionId, send) ?: send()
     }
 
-    /** User input [data]; false (nothing sent, said so) without a route, or when the terminal refused it. */
-    private fun typeUser(sessionId: String, data: String): Boolean {
+    /**
+     * User input [data]; false (nothing sent, said so) without a route, or when the terminal refused it. [hold] and [typed]: as in
+     * [CrdTermLink.text]; what the app composes itself never waits for a screen, but whatever can answer a dialog is `typed`.
+     */
+    private fun typeUser(sessionId: String, data: String, hold: Boolean = false, typed: Boolean = false): Boolean {
         registry.crdTabs?.typed(sessionId)
         // Try ET, then mosh, then SSH.
         val route = route(sessionId)
@@ -109,7 +112,7 @@ internal class ClaudeControlService(
             warnNoConnection(sessionId)   // kolo 5: never queued, never sent later
             return false
         }
-        return hand(sessionId, data, route) { lost -> route.text(data, lost) }
+        return hand(sessionId, data, route) { lost -> route.text(data, hold, typed, lost) }
     }
 
     /**
@@ -152,10 +155,11 @@ internal class ClaudeControlService(
     }
 
     fun sendBytes(sessionId: String, data: ByteArray) {
+        val hold = !dialogOpen(sessionId)
         registry.crdTabs?.typed(sessionId)
         val route = route(sessionId)
         if (route == null) { warnNoConnection(sessionId); return }
-        hand(sessionId, String(data, Charsets.ISO_8859_1), route) { lost -> route.bytes(data, lost) }
+        hand(sessionId, String(data, Charsets.ISO_8859_1), route) { lost -> route.bytes(data, hold, typed = true, lost) }
     }
 
     /**
@@ -191,8 +195,8 @@ internal class ClaudeControlService(
     internal class InputRoute(
         val text: (String) -> Boolean, val bytes: (ByteArray) -> Boolean, val crd: CrdTermLink? = null, val hover: (String) -> Unit = { text(it) },
     ) {
-        fun text(data: String, lost: () -> Unit): Boolean = if (crd != null) crd.text(data, lost) else text(data)
-        fun bytes(data: ByteArray, lost: () -> Unit): Boolean = if (crd != null) crd.bytes(data, lost) else bytes(data)
+        fun text(data: String, hold: Boolean, typed: Boolean, lost: () -> Unit): Boolean = if (crd != null) crd.text(data, hold, typed, lost) else text(data)
+        fun bytes(data: ByteArray, hold: Boolean, typed: Boolean, lost: () -> Unit): Boolean = if (crd != null) crd.bytes(data, hold, typed, lost) else bytes(data)
     }
 
     /** Test seam: replaces the transport lookup below (a unit test has no live ET/mosh/SSH). */
@@ -231,14 +235,14 @@ internal class ClaudeControlService(
      */
     internal var parkedDeliverable: (String) -> Boolean = { false }
 
-    /** Test seam: replaces the exec of [sendCheckedReply] ((serverId, command) -> stdout, null = failed); a dialog answer is the script on stdin. */
+    /** Test seam: replaces the exec of [sendCheckedReply] ((serverId, script on stdin) -> stdout, null = failed). */
     internal var replyExecOverride: (suspend (String, String) -> String?)? = null
 
     /**
      * Type a reply into the session through one exec that first checks the server's hook event
      * log against [expect] ([ReplyGuard.serverCommand]). Not through the PTY: the check and the
-     * keys must run in the same shell on the server. [approve]: a `y` / `n` dialog answer, sent
-     * on stdin ([StdinScript]): the check of a "yes" outgrows an exec request. Returns null when sent, else why not: an exec that never
+     * keys must run in the same shell on the server. [approve]: a `y` / `n` dialog answer. It goes
+     * on stdin ([StdinScript]): the checks and a long text outgrow an exec request. Returns null when sent, else why not: an exec that never
      * ran fails closed, one that broke off after it started may have sent the keys.
      */
     suspend fun sendCheckedReply(
@@ -252,22 +256,30 @@ internal class ClaudeControlService(
     /** [why] as [sendCheckedReply]; [serverAtMs] = when the server pressed Enter (only with `emptyInput`), else null. */
     data class CheckedReply(val why: RefuseReason?, val serverAtMs: Long? = null)
 
+    /**
+     * The command always goes on stdin: it is longer than an exec request may be, and a lost answer is always
+     * [RefuseReason.MAYBE_SENT], never "not verifiable". [once]: see [ReplyGuard.serverCommand].
+     */
     suspend fun sendCheckedReplyTimed(
         sessionId: String,
         expect: ServerExpectation,
         text: String,
         approve: Boolean = false,
         emptyInput: Boolean = false,
+        once: ReplyGuard.Once? = null,
     ): CheckedReply {
         val tab = tabManager.getTab(sessionId) ?: return CheckedReply(RefuseReason.NOT_CONNECTED)
-        val cmd = ReplyGuard.serverCommand(tab.tmuxSessionName, expect, text, approve, emptyInput)
+        val cmd = ReplyGuard.serverCommand(tab.tmuxSessionName, expect, text, approve, emptyInput, once)
         val exec = replyExecOverride
+        var oldInput = false
         val out = try {
             inTurnOfChat(sessionId) {
+                // the server checks the dialog this answer goes to, not the next one, where the old input would land
+                oldInput = registry.oldInputPending(tab)
                 when {
+                    oldInput -> null
                     exec != null -> exec(tab.server.id, cmd)
-                    approve -> registry.execRun(tab.server.id, StdinScript.EXEC, stdin = StdinScript.stdin(cmd), totalMs = REPLY_EXEC_MS)?.stdout
-                    else -> registry.execRead(tab.server.id, cmd, totalMs = REPLY_EXEC_MS)
+                    else -> registry.execRun(tab.server.id, StdinScript.EXEC, stdin = StdinScript.stdin(cmd), totalMs = REPLY_EXEC_MS)?.stdout
                 }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -284,7 +296,8 @@ internal class ClaudeControlService(
             FileLogger.log(TAG, "checked reply exec failed for $sessionId: ${e.message}")
             return CheckedReply(RefuseReason.MAYBE_SENT)
         }
-        val why = if (approve && out != null) ReplyGuard.stdinResult(out) else ReplyGuard.serverResult(out)
+        if (oldInput) return CheckedReply(RefuseReason.OLD_INPUT)
+        val why = if (out != null) ReplyGuard.stdinResult(out) else RefuseReason.NOT_VERIFIABLE
         if (why == null) {
             // What sendClaudeCommand does around a PTY send: the dot goes to WORKING, a dialog
             // hold ends, the detector re-arms.
@@ -292,6 +305,21 @@ internal class ClaudeControlService(
             noteSent(sessionId, text + "\r")
         }
         return CheckedReply(why, if (why == null) ReplyGuard.sentAtServerMs(out) else null)
+    }
+
+    /** Whether some device has already typed the message [once] into this session; null = the server did not say. */
+    suspend fun typedBefore(sessionId: String, once: ReplyGuard.Once): Boolean? {
+        val tab = tabManager.getTab(sessionId) ?: return null
+        val cmd = ReplyGuard.claimCommand(once)
+        return try {
+            val exec = replyExecOverride
+            ReplyGuard.claimResult(if (exec != null) exec(tab.server.id, cmd) else registry.execRead(tab.server.id, cmd, totalMs = REPLY_EXEC_MS))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FileLogger.log(TAG, "claim of a voice item for $sessionId not read: ${(e as? ExecUnavailable)?.reason ?: e::class.simpleName}")
+            null
+        }
     }
 
     /** Test seam: replaces the exec of the dialog card ((serverId, script) -> stdout, null = no route). */
@@ -319,11 +347,13 @@ internal class ClaudeControlService(
         val tab = tabManager.getTab(sessionId)
         if (tab == null || !canDeliverNow(sessionId)) return DialogScript.Reply(DialogOutcome.OFFLINE, null)
         val before = status.promptTokens.current(sessionId)?.prompt
+        var oldInput = false
         val reply = try {
             val out = inTurnOfChat(sessionId) {
-                dialogExec(tab.server.id, DialogScript.step(tab.tmuxSessionName, token, act), DIALOG_STEP_MS, periodic = false)
+                oldInput = registry.oldInputPending(tab)   // as for a checked reply
+                if (oldInput) null else dialogExec(tab.server.id, DialogScript.step(tab.tmuxSessionName, token, act), DIALOG_STEP_MS, periodic = false)
             }
-            if (out == null) DialogScript.Reply(DialogOutcome.OFFLINE, null) else DialogScript.parse(out)
+            if (out == null) DialogScript.Reply(if (oldInput) DialogOutcome.OLD_INPUT else DialogOutcome.OFFLINE, null) else DialogScript.parse(out)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: ExecUnavailable) {
@@ -369,7 +399,11 @@ internal class ClaudeControlService(
     }
 
 
-    /** False (nothing sent, said so) without a route, or when the terminal refused it. */
+    /**
+     * False (nothing sent, said so) without a route, or when the terminal refused it. All that goes this way is meant for what the terminal
+     * shows now, so it is `typed`: the mode button (Shift+Tab), Enter and "y" of the bar are keys the user presses over the terminal, and the text
+     * of a message and its Enter belong into the box. Shift+Tab approves an edit and a plan, an Enter anything.
+     */
     fun sendClaudeCommand(sessionId: String, command: String): Boolean {
         val route = route(sessionId)
         if (route == null) {
@@ -377,7 +411,7 @@ internal class ClaudeControlService(
             return false
         }
         FileLogger.log(TAG, "sendClaudeCommand: ${command.length} bytes to $sessionId")
-        return hand(sessionId, command, route) { lost -> route.text(command, lost) }
+        return hand(sessionId, command, route) { lost -> route.text(command, hold = false, typed = true, lost) }
     }
 
     /**
@@ -486,7 +520,7 @@ internal class ClaudeControlService(
         registry.crdTabs?.let { it.holds(sessionId) && !it.onDisplay(sessionId) } == true
 
     /** Claude waits in a dialog, as far as the app knows: whatever carries an Enter would answer it. */
-    private fun dialogOpen(sessionId: String): Boolean =
+    internal fun dialogOpen(sessionId: String): Boolean =
         status.currentActivity(sessionId) == SessionActivity.APPROVAL_NEEDED ||
             status.promptTokens.current(sessionId)?.prompt?.kind.let { it == PromptKind.PERMISSION || it == PromptKind.QUESTION }
 
@@ -513,7 +547,8 @@ internal class ClaudeControlService(
     /** What of a message went into the tab's terminal; PART = some of it, but not its Enter; DIALOG = nothing, DIALOG_PART = PART, for a dialog is open. */
     private enum class Typed { ALL, PART, NOTHING, DIALOG, DIALOG_PART }
 
-    private fun typeKey(sessionId: String, key: String): Typed = if (typeUser(sessionId, key)) Typed.ALL else Typed.NOTHING
+    /** A key that may say yes says what the terminal showed, like one of the keyboard; an Escape or an arrow goes in any case. */
+    private fun typeKey(sessionId: String, key: String): Typed = if (typeUser(sessionId, key, typed = mayApprove(key))) Typed.ALL else Typed.NOTHING
 
     private suspend fun typeMessage(sessionId: String, text: String): Typed {
         if (text.startsWith("/") && !text.contains('\n') && text.length < 64) return sendSlashCommand(sessionId, text)
@@ -619,6 +654,7 @@ internal class ClaudeControlService(
         val blob = if (text == null) CrpInputText.ESCAPE else CrpInputText.blobOf(text)
         val input = crdInput.takeIf { crd }
         val outcome = if (blob == null || input == null || !mayUseCrd(tab) || !input.ready(tab.server.id)) InOutcome.NotHanded else {
+            if (registry.oldInputPending(tab)) return shown.notSent(ChatOutbound.OLD_INPUT)
             val hookBefore = notifications.promptDetector.hookEventAtMs(sessionId)
             notifications.promptDetector.onUserInput(sessionId)
             input.send(tab.server.id, tab.tmuxSessionName, blob, left()).also {
@@ -729,13 +765,13 @@ internal class ClaudeControlService(
             if (dialogWaits(sessionId)) return if (i == 0) Typed.DIALOG else Typed.DIALOG_PART
             val next = command.offsetByCodePoints(i, 1) // half of a surrogate pair is no character
             // kolo 6 (F5): one "not sent", the rest and Enter stay
-            if (!typeUser(sessionId, command.substring(i, next))) return if (i == 0) Typed.NOTHING else Typed.PART
+            if (!typeUser(sessionId, command.substring(i, next), typed = true)) return if (i == 0) Typed.NOTHING else Typed.PART
             i = next
             kotlinx.coroutines.delay(15)
         }
         kotlinx.coroutines.delay(60)
         if (dialogWaits(sessionId)) return Typed.DIALOG_PART
-        return if (typeUser(sessionId, "\r")) Typed.ALL else Typed.PART
+        return if (typeUser(sessionId, "\r", typed = true)) Typed.ALL else Typed.PART
     }
 
     /**
@@ -750,10 +786,10 @@ internal class ClaudeControlService(
             val (had, typed) = inTurn(sessionId, CrpInOnce.TEXT_EXP_MS) {
                 when {
                     dialogWaits(sessionId) -> Typed.DIALOG
-                    !typeUser(sessionId, code) -> Typed.NOTHING // kolo 6: no Enter alone
+                    !typeUser(sessionId, code, typed = true) -> Typed.NOTHING // kolo 6: no Enter alone
                     else -> {
                         kotlinx.coroutines.delay(120)
-                        if (dialogWaits(sessionId)) Typed.DIALOG_PART else if (typeUser(sessionId, "\r")) Typed.ALL else Typed.PART
+                        if (dialogWaits(sessionId)) Typed.DIALOG_PART else if (typeUser(sessionId, "\r", typed = true)) Typed.ALL else Typed.PART
                     }
                 }
             }

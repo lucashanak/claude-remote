@@ -1,6 +1,7 @@
 package com.clauderemote.session.service
 
 import com.clauderemote.model.ClaudeMode
+import com.clauderemote.testsupport.SideBySide
 import com.clauderemote.testsupport.safeDeleteTree
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -73,7 +74,7 @@ class StdinScriptShellTest {
             "close facts" to CloseFactsCommands.closeFactsCommand(name, CloseFactsCommands.selfMarkerFor(name, "android-706cbd7b")),
             "restore" to SessionRestore.restoreCommand(ClosedRecord(
                 1, "2026-11-06T17:20:03Z", name, "11111111-2222-3333-4444-555555555555", "aaaaaaaa-2222-3333-4444-555555555555",
-                null, "/tmp/nowhere-folder", "/tmp/nowhere-folder", "hanakl-nekrachni-cz", "SONNET", ClaudeMode.NORMAL.name,
+                null, "/tmp/nowhere-folder", "/tmp/nowhere-folder", "havell-nordlicht-xx", "SONNET", ClaudeMode.NORMAL.name,
                 emptyList(), null, null, null, null, "app:android-706cbd7b", true, null,
             )),
             "cr-session install" to SessionOpsScript.INSTALL_COMMAND,
@@ -88,22 +89,21 @@ class StdinScriptShellTest {
     private fun cuts(size: Int): List<Int> = ((0 until size - 1 step 64) + ((size - 256).coerceAtLeast(0) until size - 1)).distinct().sorted()
 
     @Test fun aStdinCutAnywhereRunsNothingInAnyLoginShell() {
-        val counts = mutableListOf<String>()
-        for ((what, script) in scripts) {
-            val stdin = StdinScript.stdin(script)
-            for (shell in shells) {
-                val h = home("$what-$shell".replace(' ', '_'))
-                val before = tree(h)
-                val cut = cuts(stdin.size)
-                for (n in cut) {
-                    val r = run(shell, StdinScript.EXEC, stdin.copyOf(n), h)
-                    assertEquals(StdinScript.TRUNCATED + "\n", r.out, "$what, $shell, cut at $n of ${stdin.size}: nothing ran")
-                    assertEquals(97, r.exit, "$what, $shell, cut at $n: exit 97")
-                    assertEquals(StdinScript.Outcome.Incomplete, StdinScript.parse(r.out), "$what, $shell, cut at $n: incomplete")
-                }
-                assertEquals(before, tree(h), "$what, $shell: ${cut.size} cut stdins wrote nothing to HOME")
-                counts += "$what/$shell=${cut.size}"
+        val counts = java.util.Collections.synchronizedList(mutableListOf<String>())
+        // each script and shell has its own HOME and only reads the shims, so they are cut next to each other
+        val pairs = scripts.entries.flatMap { (what, script) -> shells.map { Triple(what, StdinScript.stdin(script), it) } }
+        SideBySide.forEach(pairs) { (what, stdin, shell) ->
+            val h = home("$what-$shell".replace(' ', '_'))
+            val before = tree(h)
+            val cut = cuts(stdin.size)
+            for (n in cut) {
+                val r = run(shell, StdinScript.EXEC, stdin.copyOf(n), h)
+                assertEquals(StdinScript.TRUNCATED + "\n", r.out, "$what, $shell, cut at $n of ${stdin.size}: nothing ran")
+                assertEquals(97, r.exit, "$what, $shell, cut at $n: exit 97")
+                assertEquals(StdinScript.Outcome.Incomplete, StdinScript.parse(r.out), "$what, $shell, cut at $n: incomplete")
             }
+            assertEquals(before, tree(h), "$what, $shell: ${cut.size} cut stdins wrote nothing to HOME")
+            counts += "$what/$shell=${cut.size}"
         }
         val shimLog = File(root, "shim.log")
         assertTrue(!shimLog.exists(), "no cut script reached systemd-run, systemctl, loginctl or claude: ${shimLog.takeIf { it.exists() }?.readText()}")

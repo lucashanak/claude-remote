@@ -340,6 +340,18 @@ internal class JschCrpTransport(
 ) : CrpTransport {
     override suspend fun awaitReleased(onHeld: () -> Unit) = hold.awaitReleased(onHeld)
 
+    /** What the last open got; it stays through an open that got none. */
+    @Volatile private var last: ExecLease? = null
+
+    override suspend fun awaitReplaced(awaitUp: suspend () -> Unit) {
+        while (true) {
+            // "up" may still be said of the transport that has just died, so what runs is looked at after it
+            awaitUp()
+            if (last?.replaced?.invoke() == true) return
+            delay(REPLACED_POLL_MS)
+        }
+    }
+
     /**
      * P3 (RK-3, RA-2): the open runs to its end even when the caller is cancelled meanwhile (CRP switched off, the layer
      * released): a confirmed channel the cancellation dropped would stay open on sshd, outside every count. A cancelled
@@ -347,6 +359,7 @@ internal class JschCrpTransport(
      */
     override suspend fun open(): CrpPipe {
         val l = lease()
+        last = l
         // the pipe never travels as withContext's RESULT: a caller cancelled meanwhile gets a CancellationException in its
         // place (prompt cancellation, also with NonCancellable) and the confirmed channel would be lost
         var made: JschCrpPipe? = null
@@ -387,5 +400,10 @@ internal class JschCrpTransport(
         val pipe = made!!
         onOpen(l, pipe)
         return pipe
+    }
+
+    private companion object {
+        /** Local looks only (the transport's generation, a permit): nothing goes over the network. */
+        const val REPLACED_POLL_MS = 250L
     }
 }

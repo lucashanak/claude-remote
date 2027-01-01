@@ -12,6 +12,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withTimeoutOrNull
@@ -59,16 +60,21 @@ class SshManager(
     private var readJob: Job? = null
     private var ioScope = CoroutineScope(ioDispatcher + SupervisorJob())
     private var onConnectionLost: (() -> Unit)? = null
-    private val writeMutex = Mutex()
+    /** One per connection, like [ended]: a write stuck in the last one must not hold up this one. */
+    @Volatile private var writeMutex = Mutex()
+    /** What the pool knows this manager's lease by; a new one after every [disconnect], which may end in the background. */
+    @Volatile private var lessee = Any()
     /** True while [session] is a pool lease rather than our own transport. */
     @Volatile private var leased = false
+    /** What this shell types into ([connect]); a rename changes it. */
+    @Volatile internal var into: ServerTransportPool.Target? = null
 
     /** Set once per connection: by [disconnect], or by whoever reports the loss first ([reportLost]). */
-    private val ended = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var ended = java.util.concurrent.atomic.AtomicBoolean(false)
     private val disconnected: Boolean get() = ended.get()
 
     /** Reports the loss of this connection, once, whoever notices it (reader, writer, a full queue). */
-    private inline fun reportLost(report: () -> Unit) {
+    private inline fun reportLost(ended: java.util.concurrent.atomic.AtomicBoolean, report: () -> Unit) {
         if (ended.compareAndSet(false, true)) report()
     }
 
@@ -89,8 +95,12 @@ class SshManager(
         initialRows: Int = 24,
         /** Made in the caller's frame, so the channel log names who connects (a launch, a reconnect, an ET carrier). */
         use: ChannelUse = ChannelUse("shell"),
+        /** The tab and tmux session this shell will type into; null = nothing is typed into it (an ET carrier). */
+        into: ServerTransportPool.Target? = null,
     ): Session = withContext(Dispatchers.IO) {
-        ended.set(false)
+        val ended = newConnection()
+        this@SshManager.into = into
+        val mine = lessee
         this@SshManager.onConnectionLost = onConnectionLost
         ioScope = CoroutineScope(ioDispatcher + SupervisorJob())
         closeInput()
@@ -113,7 +123,7 @@ class SshManager(
                 if (transportPool != null) {
                     // Shared transport: one handshake serves up to `shellCap` tabs.
                     leased = true
-                    transportPool.lease(server, connectTimeout, this@SshManager)
+                    transportPool.lease(server, connectTimeout, mine)
                 } else {
                     openStandaloneTransport(server)
                 }
@@ -122,6 +132,8 @@ class SshManager(
                 if (!e.repeat) onOutput("\r\n\u001B[31m${e.message}\u001B[0m\r\n")
                 throw e
             }
+            // closed meanwhile: disconnect() came before there was a lease to give back
+            if (ended.get()) { giveUp(sess, mine); throw java.io.IOException("closed while connecting") }
             session = sess
             FileLogger.log(TAG, "SSH session ready (leased=$leased)")
 
@@ -158,7 +170,7 @@ class SshManager(
             // reconnect attempt/teardown gets around to disconnect().
             var opened: ChannelShell? = null
             try {
-                val c = sess.openChannel("shell") as ChannelShell
+                val c = com.jcraft.jsch.WatchedShell.open(sess)
                 opened = c
                 c.setPtyType("xterm-256color")
                 // Open the pty at the real terminal size. Without this jsch defaults
@@ -169,6 +181,9 @@ class SshManager(
                 inputStream = c.inputStream
                 shellInput = c.outputStream
                 ChannelMeter.connect(c, connectTimeout, use)
+                // Before any input is taken; until then the tab is not ACTIVE and refuses it. Beside the handshake, not before it.
+                if (into != null) transportPool?.awaitOldInput(into)
+                if (ended.get()) throw java.io.IOException("closed while connecting")
                 ch = c
                 break
             } catch (e: Exception) {
@@ -176,14 +191,11 @@ class SshManager(
                 // Spill: the server refused the channel because this transport is at its
                 // MaxSessions. Mark it full BEFORE giving the lease back (else another tab could be
                 // handed the same full transport in between), then lease again once.
+                if (opened?.isConnected == true) CoroutineScope(ioDispatcher).launch { runCatching { opened.disconnect() } }   // nobody will use it
                 val spill = wasLeased && spillLeft > 0 && isChannelRefused(e, opened)
                 if (spill) transportPool?.reportFull(sess)
-                if (leased) {
-                    transportPool?.release(this@SshManager)
-                    leased = false
-                    session = null
-                }
-                if (spill) {
+                if (transportPool != null || ended.get()) giveUp(sess, mine)
+                if (spill && !ended.get()) {
                     spillLeft--
                     FileLogger.log(TAG, "Shell open refused (${e.message}, exitStatus=${opened?.exitStatus}) — spilling to another transport")
                     continue
@@ -192,6 +204,12 @@ class SshManager(
             }
         }
         channel = ch
+        if (ended.get()) {   // closed just now: whether it saw the channel or not, nothing of it stays
+            CoroutineScope(ioDispatcher).launch { runCatching { ch.disconnect() } }
+            if (channel === ch) channel = null
+            giveUp(sess, mine)
+            throw java.io.IOException("closed while connecting")
+        }
         val queue = openInput(shellInput)
         // Keep the resize no-op check consistent with the pty size we opened at.
         lastCols = initialCols; lastRows = initialRows
@@ -210,13 +228,14 @@ class SshManager(
                     if (n < 0) { endedBy = "EOF"; break }
                     if (n == 0) { delay(10); if (ch.isClosed) break; continue }
                     val text = decoder.decode(buf, n)
-                    if (text.isNotEmpty()) onOutput(text)
+                    // a closed connection is read on (or it would stall its siblings), but shows and answers nothing
+                    if (text.isNotEmpty() && !ended.get()) onOutput(text)
                 }
             } catch (e: Exception) {
                 endedBy = "${e.javaClass.simpleName}: ${e.message}"
             } finally {
                 queue.items.cancel()   // nothing typed into this shell goes anywhere else
-                reportLost {
+                reportLost(ended) {
                     FileLogger.log(TAG, "Connection lost " + lostCause(sess, ch, endedBy))
                     onConnectionLost()
                 }
@@ -224,6 +243,21 @@ class SshManager(
         }
 
         sess
+    }
+
+    /**
+     * A connect that failed keeps nothing: the lease [mine] (given back also for a cancelled caller, and when [disconnect] was there
+     * before it), or the transport of our own. A newer connect of this manager has a lessee of its own and is left alone.
+     */
+    private suspend fun giveUp(sess: Session, mine: Any) = withContext(NonCancellable) {
+        if (transportPool != null) {
+            transportPool.release(mine)
+            if (lessee === mine) { leased = false; session = null }
+        } else {
+            LinkPulse.of(sess)?.abort?.invoke()
+            runCatching { sess.disconnect() }
+            if (session === sess) session = null
+        }
     }
 
     /** Our own TCP/WebSocket transport (no pool): KEX + auth for this manager alone. */
@@ -288,7 +322,10 @@ class SshManager(
      * coroutine per send, behind a mutex, let an Enter overtake the end of its message). It dies with the connection:
      * what is still queued is dropped and never goes into another one (CLAUDE.md "Input delivery").
      */
-    private class InputQueue(val out: OutputStream) {
+    private class InputQueue(
+        val out: OutputStream, val ended: java.util.concurrent.atomic.AtomicBoolean, val writes: Mutex,
+        val session: Session?, val pooled: Boolean,
+    ) {
         class Item(val data: ByteArray, val hover: Boolean)
 
         val items = Channel<Item>(Channel.UNLIMITED)
@@ -309,10 +346,16 @@ class SshManager(
 
     private fun openInput(out: OutputStream): InputQueue {
         closeInput()
-        val queue = InputQueue(out)
+        val queue = InputQueue(out, ended, writeMutex, session, leased)
         input = queue
         ioScope.launch { drain(queue) }
         return queue
+    }
+
+    /** What belongs to one connection starts anew; the last one's writer and reader keep theirs. */
+    private fun newConnection(): java.util.concurrent.atomic.AtomicBoolean {
+        writeMutex = Mutex()
+        return java.util.concurrent.atomic.AtomicBoolean(false).also { ended = it }
     }
 
     private fun closeInput() {
@@ -322,7 +365,7 @@ class SshManager(
 
     /** Test seam: a connection whose shell input is [out], without a transport. */
     internal fun openInputForTest(out: OutputStream) {
-        ended.set(false)
+        newConnection()
         ioScope = CoroutineScope(ioDispatcher + SupervisorJob())   // as [connect]
         openInput(out)
     }
@@ -412,8 +455,9 @@ class SshManager(
             // Dropping only this one would let a later Enter submit a message with a hole in it: the whole connection
             // goes, with everything queued. Not reported to the pool: a slow link is no dead transport.
             queue.items.cancel()
-            reportLost {
+            reportLost(queue.ended) {
                 FileLogger.log(TAG, "SSH input queue over $maxQueuedBytes bytes — dropping the connection")
+                endLostShell()
                 ioScope.launch { onConnectionLost?.invoke() }
             }
             return false
@@ -423,13 +467,13 @@ class SshManager(
 
     private suspend fun drain(queue: InputQueue) = coroutineScope {
         for (item in queue.items) {
-            if (queue !== input || disconnected) break
+            if (queue !== input || queue.ended.get()) break
             val data = item.data
             // Beside the write, not around it: a blocked write cannot be cancelled, and no later write comes to notice it.
             var watchdog = watch(queue)
             try {
                 // the input stays whole (one hold of the mutex), but every piece has its own time: slow is not stuck
-                writeMutex.withLock {
+                queue.writes.withLock {
                     var off = 0
                     do {
                         val n = minOf(WRITE_CHUNK, data.size - off)
@@ -438,14 +482,14 @@ class SshManager(
                         off += n
                         watchdog.cancel()
                         watchdog = watch(queue)
-                    } while (off < data.size && !disconnected)
+                    } while (off < data.size && !queue.ended.get())
                 }
             } catch (c: CancellationException) {
                 throw c
             } catch (e: Exception) {
                 // a stall already reported ends its write here through the closed channel: no second probe
                 if (queue === input && !disconnected) {
-                    val answer = probe(PROBE_MS, session?.takeIf { leased })
+                    val answer = probe(PROBE_MS, queue.session?.takeIf { queue.pooled })
                     writeFailed(queue, e, transportDead = answer != null && withTimeoutOrNull(PROBE_MS) { answer.await() } != true)
                 }
             } finally {
@@ -470,7 +514,7 @@ class SshManager(
      * Time the process was frozen (a jump between two looks) counts for none of these.
      */
     private fun CoroutineScope.watch(queue: InputQueue): Job = launch {
-        val s = session
+        val s = queue.session
         val pulse = s?.let(LinkPulse::of)
         val pollMs = minOf(WATCH_POLL_MS, writeTimeoutMs / 10).coerceAtLeast(1)
         val probeAfterMs = writeTimeoutMs - minOf(PROBE_MS, writeTimeoutMs / 2)
@@ -509,7 +553,7 @@ class SshManager(
             val heard = pulse?.lastInboundNanos?.takeIf { it - heardFloor > 0 } ?: heardFloor
             val budget = silenceBudgetMs(writeTimeoutMs, pulse?.recentOut() ?: 0)
             if ((now - heard) / 1_000_000 >= budget) {
-                writeFailed(queue, java.io.IOException("write stuck, nothing heard for ${budget}ms"), transportDead = leased)
+                writeFailed(queue, java.io.IOException("write stuck, nothing heard for ${budget}ms"), transportDead = queue.pooled)
                 return@launch
             }
             if (awake >= maxOf(pieceCapMs, writeTimeoutMs)) break
@@ -547,23 +591,47 @@ class SshManager(
     }
 
     private fun writeFailed(queue: InputQueue, e: Exception, transportDead: Boolean) {
-        if (queue !== input) return
-        reportLost {
+        val on = queue.session
+        if (queue !== input) {
+            // The tab was closed over the stuck write (see [disconnect]). Its siblings on a dead transport still need the
+            // verdict; and where the server is heard but the write never ends, nothing else would end the closed shell.
+            if (on != null && queue.pooled) {
+                FileLogger.error(TAG, "SSH write of a closed tab stuck" + if (transportDead) ", transport does not answer" else "", e)
+                transportGone(on)
+            }
+            return
+        }
+        reportLost(queue.ended) {
             queue.items.cancel()
             FileLogger.error(TAG, "SSH write failed/timeout" + if (transportDead) ", transport does not answer" else "", e)
             // A dead transport is the ZOMBIE: jsch still reports isConnected (keepalive needs ~20 s). Tell the pool so
             // reconnecting siblings don't get the corpse re-leased. (A read-EOF must NOT report — a channel-only EOF
             // would falsely kill the healthy shared transport.)
-            if (transportDead) session?.let {
-                transportPool?.reportDead(it)
-                // or the pool's disconnect of it waits, under its lock, behind the write that is stuck in the socket
-                LinkPulse.of(it)?.abort?.invoke()
-            }
-            // our own channel goes now, which also ends a write still blocked in it
-            val own = channel
-            CoroutineScope(ioDispatcher).launch { runCatching { own?.disconnect() } }
+            if (transportDead) on?.let(::transportGone)
+            endLostShell()
             onConnectionLost?.invoke()
         }
+    }
+
+    /**
+     * The shell is given up before anybody disconnects it (in the background that waits for the return): from now on its input is old,
+     * and sshd is asked to close it at once, for the time that takes counts from here. It also ends a write still blocked in the channel.
+     */
+    private fun endLostShell() {
+        announceEnd()
+        val own = channel
+        CoroutineScope(ioDispatcher).launch { runCatching { closeChannel(own) } }
+    }
+
+    /** Our CLOSE for [ch]; a [com.jcraft.jsch.WatchedShell] is then read until sshd answers it. */
+    private fun closeChannel(ch: com.jcraft.jsch.Channel?) {
+        if (ch is com.jcraft.jsch.WatchedShell) ch.sendClose() else ch?.disconnect()
+    }
+
+    private fun transportGone(s: Session) {
+        transportPool?.reportDead(s)
+        // a write stuck in the socket ends with it, and with that whatever waits behind it
+        LinkPulse.of(s)?.abort?.invoke()
     }
 
     var lastCols = 80; private set
@@ -583,40 +651,74 @@ class SshManager(
         lastCols = cols; lastRows = rows
         if (disconnected || channel == null) return
         if (pendingPty.getAndSet(cols to rows) != null) return   // a send is queued: it takes this size
+        val writes = writeMutex
         ioScope.launch {
-            writeMutex.withLock {
+            writes.withLock {
                 val (c, r) = pendingPty.getAndSet(null) ?: return@withLock
                 try { channel?.setPtySize(c, r, c * 8, r * 16) } catch (_: Exception) { /* JSch swallows its own; the guard saw it */ }
             }
         }
     }
 
+    /** This shell is about to close: from now on a new connection to its tab or tmux session waits for its end. What it took still goes in. */
+    internal fun announceEnd() {
+        val shell = channel as? com.jcraft.jsch.WatchedShell ?: return
+        val on = session ?: return
+        val target = into ?: return
+        val pool = transportPool.takeIf { leased } ?: return
+        into = null
+        pool.closing(target, on) { shell.closedBySshd }
+    }
+
     suspend fun disconnect() {
-        ended.set(true)
+        announceEnd()
+        // All that belongs to this connection, before the first wait: a connect of the same manager may come meanwhile.
+        ended.set(true)   // from here on nothing it still reads is shown
         closeInput()
         onConnectionLost = null
         FileLogger.log(TAG, "Disconnecting...")
-        // The channel first: the read loop sits in a BLOCKING read of its stream (cancelling the coroutine does
-        // not interrupt it), so joining it before the channel is closed waited for the shell to say something -
-        // minutes for a quiet one. Closing the channel ends that read at once.
+        val ch = channel
+        val own = session
+        val reader = readJob
+        val writers = ioScope.coroutineContext[Job]
+        val pool = transportPool.takeIf { leased }
+        val mine = lessee
+        lessee = Any()
+        readJob = null
+        leased = false
+        channel = null
+        session = null
+        val shell = ch as? com.jcraft.jsch.WatchedShell
         // C5: every JSch write here goes off the caller's thread (the UI closes a tab from Android's main thread, and
         // the channel's close packet rides the transport its sibling tabs share); NonCancellable, as before it ran
         // without a suspension point even for a cancelled caller.
-        withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) { try { channel?.disconnect() } catch (_: Exception) {} }
-        readJob?.cancelAndJoin()
-        readJob = null
-        ioScope.coroutineContext[Job]?.cancelAndJoin()
-        if (leased) {
-            // Shared transport: NEVER disconnect the session — sibling tabs
-            // ride it. Release the lease; the pool disconnects it when the
-            // last lessee is gone.
-            withContext(Dispatchers.IO) { transportPool?.release(this@SshManager) }
-            leased = false
-        } else {
-            withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) { try { session?.disconnect() } catch (_: Exception) {} }
+        // Detached and waited for only so long: the close packet waits behind a write that is stuck in the socket of a
+        // dead link. The reader goes on until the channel ended (its stream unread would stall the whole transport), and
+        // [ioScope] ends last, so the watchdog of that write still gives its verdict ([writeFailed]).
+        withContext(Dispatchers.IO + NonCancellable) {
+            val sent = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val closing = CoroutineScope(LongReads).launch {
+                try { closeChannel(ch) } catch (_: Exception) {}
+                sent.complete(Unit)
+                var polls = 0
+                while (shell?.isConnected == true) delay(if (polls++ < 500) CLOSED_POLL_MS else 500)
+                reader?.cancelAndJoin()
+                writers?.cancelAndJoin()
+            }
+            val waitMs = if (own != null && pool?.isClogged(own) == true) 0L else CLOSE_WAIT_MS
+            // Shared transport: NEVER disconnect the session — sibling tabs ride it. Release the lease; the pool
+            // disconnects it when the last lessee is gone.
+            if (withTimeoutOrNull(waitMs) { if (pool != null) sent.await() else closing.join() } != null) {
+                if (pool != null) pool.release(mine, closing) else runCatching { own?.disconnect() }
+            } else {
+                FileLogger.log(TAG, "Channel close waits behind a stuck write - closing in the background")
+                if (pool != null) pool.abandon(mine, closing)
+                else if (own != null) {
+                    LinkPulse.of(own)?.abort?.invoke()   // before this returns: the next connection may type at once
+                    CoroutineScope(LongReads).launch { runCatching { own.disconnect() } }
+                }
+            }
         }
-        channel = null
-        session = null
         FileLogger.log(TAG, "Disconnected")
     }
 
@@ -686,7 +788,7 @@ class SshManager(
      * Caller must call [disconnect] when done.
      */
     suspend fun connectForCleanup(server: SshServer) = withContext(Dispatchers.IO) {
-        ended.set(false)
+        newConnection()
         val jsch = JSch()
         if (server.authMethod == AuthMethod.KEY && server.privateKey != null) {
             jsch.addIdentity("key", server.privateKey.toByteArray(), null, null)
@@ -713,6 +815,9 @@ class SshManager(
         private const val TAG = "SshManager"
         private const val WRITE_TIMEOUT = 5000L
         private const val WRITE_CHUNK = 32 * 1024
+        /** How long [disconnect] waits for its channel to close before it leaves that to the background. */
+        private const val CLOSE_WAIT_MS = 1_000L
+        private const val CLOSED_POLL_MS = 10L
         private const val PROBE_MS = 2_000L
         private const val SILENCE_CAP_MS = 30_000L
         private const val PIECE_CAP_MS = 60_000L

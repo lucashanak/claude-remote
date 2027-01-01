@@ -229,12 +229,24 @@ object JarvisTalk {
     private val _problem = MutableStateFlow<String?>(null)
     val problem: StateFlow<String?> = _problem.asStateFlow()
 
-    fun publish(s: TalkState) { _state.value = s }
+    private val microphone = com.clauderemote.voice.Microphone.shared
+    private var lease: com.clauderemote.voice.Microphone.Lease? = null
+
+    /** Also the microphone's owner: the mode has it from its first state until it is off. */
+    @Synchronized fun publish(s: TalkState) {
+        _state.value = s
+        if (s.phase == TalkPhase.OFF) { lease?.release(); lease = null }
+        else if (lease == null) lease = microphone.take(com.clauderemote.voice.MicUser.JARVIS_TALK)
+    }
 
     /** Not an overload of [report]: a String argument binds to that one, so the reason never got here. */
     fun showProblem(problem: String?) { _problem.value = problem }
 
-    fun start() { _problem.value = null; host?.start() }
+    fun start() {
+        val other = microphone.owner.value.let { it != null && it != com.clauderemote.voice.MicUser.JARVIS_TALK }
+        _problem.value = if (other) microphone.busyText() else null
+        if (!other) host?.start()
+    }
 
     fun stop() { host?.stop() }
 

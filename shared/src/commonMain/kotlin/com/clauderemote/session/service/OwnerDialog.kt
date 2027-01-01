@@ -59,7 +59,7 @@ object OwnerDialog {
      * - `other`: a dialog's title without all of that; `box`: no dialog, Claude's input box (under its rule); `none`.
      *   A rule all covered by the session's name is told from text by its colour, so `none` is checked once more on a
      *   capture with the colours ([InputBoxAwk]).
-     * The e-mail is compared as a fixed string with its end, so a.b@c.cz never passes for a.b@c.c.
+     * The e-mail is compared as a fixed string with its end, so a.b@c.xx never passes for a.b@c.c.
      *
      * A key is sent only when the look differs from the one the last key was sent on, so a slow redraw never gets a
      * second key, and each dialog gets at most one Enter.

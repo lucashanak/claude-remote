@@ -101,13 +101,13 @@ class SshTerminalHandle internal constructor(
     }
 
     /**
-     * Snapshot the bottom rows of the rendered screen for Claude-state
+     * Snapshot the rendered screen for Claude-state
      * classification. MUST be called on the Android main thread — the
      * emulator is not thread-safe. Callers in coroutines should use
      * `withContext(Dispatchers.Main) { handle.readScreenStateSnapshot() }`.
      */
-    fun readScreenStateSnapshot(rowCount: Int = 16): ScreenStateSnapshot? =
-        session.readBottomRowsSnapshot(rowCount)
+    fun readScreenStateSnapshot(): ScreenStateSnapshot? =
+        session.readScreenSnapshot()
 
     /** Full de-wrapped visible screen text. Main-thread only (see above). */
     fun readFullScreenText(): String? = session.readFullScreenText()

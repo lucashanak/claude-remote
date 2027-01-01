@@ -285,12 +285,27 @@ fun TerminalScreen(
      * can retry rather than leave keys with nowhere to land.
      */
     onFocusTerminal: (() -> Boolean)? = null,
+    /** Desktop: after a switch the focus goes to the view on the screen; null = the message field asks for it. */
+    focusMoves: FocusMoves? = null,
     /** Quick access (top-bar Jarvis button, Ctrl+Shift+J / Ctrl+Shift+D caught by the platform first); null hides the button. */
     onOpenJarvis: (() -> Unit)? = null,
     onOpenJarvisTalk: (() -> Unit)? = null,
+    onDictate: (() -> Unit)? = null,
+    /** Ctrl+Shift+I: the voice assistant's field. */
+    onWrite: (() -> Unit)? = null,
     onOpenVelin: (() -> Unit)? = null,
     /** Model id of the active session's newest answer, see [liveModel]. */
     liveModelId: String? = null,
+    /** Over the chat of a single pane, above the message field: the voice assistant's button. */
+    chatOverlay: (@Composable () -> Unit)? = null,
+    /** The same over the raw terminal of a single pane, where the terminal lets anything be drawn over it (not the desktop's). */
+    terminalOverlay: (@Composable () -> Unit)? = null,
+    /** The microphone in the top bar, where neither overlay can stand: over the desktop's raw terminal and beside split panes. */
+    onDictateInBar: (() -> Unit)? = null,
+    /** What [chatOverlay] needs empty at the end of the chat. */
+    chatEndRoom: androidx.compose.ui.unit.Dp = 0.dp,
+    /** Told when a raw terminal starts and stops hiding what is drawn in the window (desktop). */
+    onTerminalCovers: (Boolean) -> Unit = {},
     /** What is written for each session and not sent yet. */
     drafts: PromptDrafts = PromptDrafts.shared,
     /** Claude's dialogs by session, as the chat answers them; a session without one is answered in the terminal. */
@@ -339,6 +354,8 @@ fun TerminalScreen(
     val effectiveTerminalView = if (promptAutoSwitch) CRTerminalView.Raw else terminalView
     // The raw terminal on the screen covers every overlay drawn in the window: use a window for it.
     val terminalCovers = effectiveTerminalView == CRTerminalView.Raw && overlaysHideBehindTerminal
+    val tellCovers by rememberUpdatedState(onTerminalCovers)
+    DisposableEffect(terminalCovers) { tellCovers(terminalCovers); onDispose { tellCovers(false) } }
     // the terminal off the display may take no keys (crd), and the chat has to say so
     val sendKey = if (effectiveTerminalView == CRTerminalView.Transcript) onSendChatKey else onSendCommand
 
@@ -373,10 +390,45 @@ fun TerminalScreen(
     }
     var downloadJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val inputFocusRequester = remember { FocusRequester() }
-    LaunchedEffect(activeTabId) {
-        if (activeTabId != null) {
-            typing.focusAsked()
-            try { inputFocusRequester.requestFocus() } catch (_: Exception) {}
+    var showPalette by remember { mutableStateOf(false) }
+    /** The tab and the view the palette was opened over. */
+    var paletteOver by remember { mutableStateOf<Any?>(null) }
+    // What the user picks gets the focus, also the tab or pane that is already shown.
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    remember(focusMoves) { focusMoves?.opened() }
+    var focusPicks by remember { mutableStateOf(0) }
+    fun picked(tab: String?, raw: Boolean? = null) { focusMoves?.picked(tab, raw); focusPicks++ }
+    val switchTab = onTabSwitch
+    val onTabSwitch: (String) -> Unit = if (focusMoves == null) switchTab else { id -> picked(id); switchTab(id) }
+    val switchPane = onFocusPane
+    val onFocusPane = if (focusMoves == null || switchPane == null) switchPane
+        else { pane: Int, id: String? -> picked(id); switchPane(pane, id) }
+    val assignPane = onAssignPane
+    val onAssignPane = if (focusMoves == null || assignPane == null) assignPane
+        else { pane: Int, id: String -> if (pane == focusedPaneIndex) picked(id); assignPane(pane, id) }
+    val changeView = onTerminalViewChange
+    val onTerminalViewChange = if (focusMoves == null || changeView == null) changeView
+        else { view: CRTerminalView -> picked(null, raw = view == CRTerminalView.Raw); changeView(view) }
+    val rawShown = effectiveTerminalView == CRTerminalView.Raw
+    val shownNow by rememberUpdatedState(activeTabId to rawShown)
+    val focusMove = remember(focusMoves, activeTabId, rawShown, focusPicks) { focusMoves?.changed(activeTabId, rawShown) }
+    LaunchedEffect(activeTabId, focusMove) {
+        if (activeTabId == null) return@LaunchedEffect
+        typing.focusAsked()
+        fun askField() { try { inputFocusRequester.requestFocus() } catch (_: Exception) {} }
+        if (focusMoves == null || focusMove == null) askField()
+        else {
+            focusShownView(focusMove.ask, covered = { showPalette }) {
+                if (rawShown && !focusMove.toField) onFocusTerminal?.invoke() == true
+                else ((typing.hasFocus || focusMove.stays) && focusMoves.focus.inTextField()).also {
+                    if (!it) {
+                        // focused in Compose without the window's keys: asked again as it is, it would do nothing
+                        if (typing.hasFocus) focusManager.clearFocus(force = true)
+                        typing.focusAsked()
+                        askField()
+                    }
+                }
+            }
         }
     }
     var claudeMd by remember { mutableStateOf<ClaudeMdEditor?>(null) }
@@ -391,7 +443,6 @@ fun TerminalScreen(
         }?.initials ?: s.accountSlug?.take(2)?.uppercase()
     }
     val scope = rememberCoroutineScope()
-    var showPalette by remember { mutableStateOf(false) }
     // Pre-typed palette query, set by the shortcuts that open it narrowed.
     var paletteFilter by remember { mutableStateOf("") }
     var showShortcutHelp by remember { mutableStateOf(false) }
@@ -448,7 +499,7 @@ fun TerminalScreen(
             dialogs[id], online = tabs.any { it.id == id && it.status == com.clauderemote.model.SessionStatus.ACTIVE },
             onAct = { shown, act -> onDialogAct(id, shown, act) },
             // the terminal opens only in the focused cell: from another one the first tap makes it that
-            onOpenTerminal = { if (id == activeTabId) { userOpenedPrompt = true; userDismissedPrompt = false } else onFocusPane?.invoke(pane, id) },
+            onOpenTerminal = { if (id == activeTabId) { picked(null, raw = true); userOpenedPrompt = true; userDismissedPrompt = false } else onFocusPane?.invoke(pane, id) },
         )
     }
 
@@ -558,6 +609,7 @@ fun TerminalScreen(
     // live in AppShortcuts; this only says what each one does here.
     fun openPalette(filter: String) {
         paletteFilter = filter
+        paletteOver = shownNow
         showPalette = true
         onPaletteOpened?.invoke()
         if (onFetchCommands != null) {
@@ -593,6 +645,8 @@ fun TerminalScreen(
             AppShortcut.JARVIS -> onOpenJarvis?.invoke()
             AppShortcut.VELIN -> onOpenVelin?.invoke()
             AppShortcut.JARVIS_TALK -> onOpenJarvisTalk?.invoke()
+            AppShortcut.DICTATE -> onDictate?.invoke()
+            AppShortcut.WRITE -> onWrite?.invoke()
             AppShortcut.HELP -> showShortcutHelp = !showShortcutHelp
         }
     }
@@ -759,6 +813,7 @@ fun TerminalScreen(
                     priority = activeSession != null &&
                         activeSession.tmuxSessionName in priorities[activeSession.server.id].orEmpty(),
                     slim = keyboardMode,
+                    onDictate = onDictateInBar.takeIf { terminalCovers || (gridLayout != com.clauderemote.model.GridLayout.ONE && wideMode) },
                     onJarvis = onOpenJarvis,
                     onVelin = onOpenVelin,
                 )
@@ -1208,10 +1263,9 @@ fun TerminalScreen(
                         actions = paletteActions,
                         onDismiss = {
                             showPalette = false
-                            if (terminalCovers) scope.launch {
-                                kotlinx.coroutines.delay(100) // the palette's window has to be gone first
-                                onFocusTerminal?.invoke()
-                            }
+                            // back to the terminal, unless a message was being written before or the app has shown another tab
+                            // (read as a state: the palette's window keeps the first onDismiss it was given)
+                            if (paletteOver == shownNow && focusMoves?.focus?.inTextField() == false) picked(null)
                         },
                         initialFilter = paletteFilter,
                         asWindow = terminalCovers,
@@ -1245,7 +1299,7 @@ fun TerminalScreen(
                             style = CRType.bodyDim,
                             color = c.approval,
                         )
-                        TextButton(onClick = { userDismissedPrompt = promptAutoSwitch; userOpenedPrompt = !promptAutoSwitch }) {
+                        TextButton(onClick = { picked(null, raw = !promptAutoSwitch); userDismissedPrompt = promptAutoSwitch; userOpenedPrompt = !promptAutoSwitch }) {
                             Text(if (promptAutoSwitch) "Back to chat" else "Open terminal", style = CRType.bodyDim, color = c.accent)
                         }
                     }
@@ -1479,7 +1533,9 @@ fun TerminalScreen(
                                     fontScale = transcriptFontScale,
                                     onFontScaleChange = onTranscriptFontScaleChange,
                                     dialogCard = dialogCardOf(activeTabId),
+                                    endRoom = chatEndRoom,
                                 )
+                                chatOverlay?.invoke()
                             }
                         } else {
                             JumpToLatestPill(
@@ -1487,6 +1543,7 @@ fun TerminalScreen(
                                 onClick = { onJumpToLatest?.invoke() },
                                 modifier = Modifier.align(Alignment.BottomCenter),
                             )
+                            if (!terminalCovers) terminalOverlay?.invoke()
                         }
                     }
                 }
@@ -1572,7 +1629,9 @@ fun TerminalScreen(
                             emptySendsEnter = effectiveTerminalView == CRTerminalView.Raw,
                             onAttachFile = onAttachFile,
                             onAttach = onAttach?.let { attach -> { kind -> attach(activeSession.id, kind) } },
-                            inputFocusRequester = inputFocusRequester,
+                            // when the terminal gets the focus the field must not ask for itself as it changes with the tab
+                            inputFocusRequester = inputFocusRequester.takeUnless { focusMove != null && rawShown && !focusMove.toField },
+                            takesFocus = focusMove?.stays != true,
                           )
                         }
                     }
@@ -1766,7 +1825,8 @@ internal fun TerminalNotice(
 internal class PromptTyping(private val clock: () -> Long = System::currentTimeMillis) {
     private var typedMs = 0L
     private var askedMs = 0L
-    private var hasFocus = false
+    var hasFocus = false
+        private set
     private var focused = false
 
     fun typed() { typedMs = clock() }

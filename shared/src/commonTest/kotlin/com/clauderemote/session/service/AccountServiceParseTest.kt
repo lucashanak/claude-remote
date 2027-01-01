@@ -23,7 +23,7 @@ class AccountServiceParseTest {
           "authMethod": "claude.ai",
           "apiProvider": "firstParty",
           "email": "$email",
-          "orgId": "9044c9b4-bf0b-468e-b456-ec80d8690e8c",
+          "orgId": "aa00000a-0000-4000-8000-00000000000a",
           "orgName": "$org",
           "subscriptionType": "$plan"
         }
@@ -32,17 +32,17 @@ class AccountServiceParseTest {
     @Test
     fun parsesDefaultAndNamedAccounts() {
         val out = buildString {
-            append("===default\n").append(statusJson("lukashanak@nekrachni.cz", "Nekrachni")).append('\n')
-            append("===lukas-kontexta-cz\n").append(statusJson("lukas@kontexta.cz", "Kontexta")).append('\n')
+            append("===default\n").append(statusJson("liborhavel@nordlicht.xx", "Nordlicht")).append('\n')
+            append("===libor-korvetta-xx\n").append(statusJson("libor@korvetta.xx", "Korvetta")).append('\n')
         }
         val accounts = parse(out)
         assertEquals(2, accounts.size)
-        assertEquals("lukashanak@nekrachni.cz", accounts[0].email)
-        assertEquals("Nekrachni", accounts[0].orgName)
+        assertEquals("liborhavel@nordlicht.xx", accounts[0].email)
+        assertEquals("Nordlicht", accounts[0].orgName)
         assertEquals("team", accounts[0].subscriptionType)
         assertTrue(accounts[0].isDefault)
-        assertEquals("lukas-kontexta-cz", accounts[1].slug)
-        assertEquals("lukas@kontexta.cz", accounts[1].email)
+        assertEquals("libor-korvetta-xx", accounts[1].slug)
+        assertEquals("libor@korvetta.xx", accounts[1].email)
         assertTrue(!accounts[1].isDefault)
     }
 
@@ -59,14 +59,14 @@ class AccountServiceParseTest {
     fun handlesThreePlusAccounts() {
         // The feature is specified for 3+ accounts, so nothing may assume two.
         val out = buildString {
-            append("===default\n").append(statusJson("a@x.com", "AOrg")).append('\n')
-            append("===b-y-com\n").append(statusJson("b@y.com", "BOrg")).append('\n')
-            append("===c-z-com\n").append(statusJson("c@z.com", "COrg")).append('\n')
-            append("===d-w-com\n").append(statusJson("d@w.com", "DOrg")).append('\n')
+            append("===default\n").append(statusJson("a@x.xx", "AOrg")).append('\n')
+            append("===b-y-xx\n").append(statusJson("b@y.xx", "BOrg")).append('\n')
+            append("===c-z-xx\n").append(statusJson("c@z.xx", "COrg")).append('\n')
+            append("===d-w-xx\n").append(statusJson("d@w.xx", "DOrg")).append('\n')
         }
         val accounts = parse(out)
         assertEquals(4, accounts.size)
-        assertEquals(listOf("a@x.com", "b@y.com", "c@z.com", "d@w.com"), accounts.map { it.email })
+        assertEquals(listOf("a@x.xx", "b@y.xx", "c@z.xx", "d@w.xx"), accounts.map { it.email })
     }
 
     @Test
@@ -155,9 +155,9 @@ class AccountServiceParseTest {
 
     @Test
     fun toleratesMissingFieldsWithoutThrowing() {
-        val out = "===partial\n{\"loggedIn\": true, \"email\": \"only@email.com\"}\n"
+        val out = "===partial\n{\"loggedIn\": true, \"email\": \"only@email.xx\"}\n"
         val a = parse(out).single()
-        assertEquals("only@email.com", a.email)
+        assertEquals("only@email.xx", a.email)
         assertEquals("", a.orgName)
         assertEquals("", a.subscriptionType)
         // subtitle must not render a dangling separator when both parts are blank
@@ -166,8 +166,8 @@ class AccountServiceParseTest {
 
     @Test
     fun defaultSlugMarksIsDefault() {
-        val a = AccountService.toAccount(ClaudeAccount.DEFAULT_SLUG, statusJson("me@x.com", "Org"))
+        val a = AccountService.toAccount(ClaudeAccount.DEFAULT_SLUG, statusJson("me@x.xx", "Org"))
         assertTrue(a.isDefault)
-        assertTrue(!AccountService.toAccount("other", statusJson("me@x.com", "Org")).isDefault)
+        assertTrue(!AccountService.toAccount("other", statusJson("me@x.xx", "Org")).isDefault)
     }
 }

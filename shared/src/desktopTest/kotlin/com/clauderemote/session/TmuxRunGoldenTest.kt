@@ -27,7 +27,7 @@ class TmuxRunGoldenTest {
             onExisting = ClaudeConfig.OnExisting.Attach(),
         ))
         add("launch attach custom" to ClaudeConfig.buildTmuxLaunchCommand(
-            "claude-server-p--x", "~/p", ClaudeMode.NORMAL, ClaudeModel.DEFAULT, sid, resume = false, accountSlug = "lukas@kontexta.cz",
+            "claude-server-p--x", "~/p", ClaudeMode.NORMAL, ClaudeModel.DEFAULT, sid, resume = false, accountSlug = "libor@korvetta.xx",
             onExisting = ClaudeConfig.OnExisting.Attach("echo 'attach' && tmux attach-session -t '=claude-server-p--x'"),
         ))
         add("launch refuse fresh" to ClaudeConfig.buildTmuxLaunchCommand(

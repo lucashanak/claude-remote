@@ -33,6 +33,20 @@ class AppSettingsTest {
 
     // --- defaults on an empty store ---
 
+    @Test
+    fun voiceButton_isOn_andRemembersItsPlaceOnEachScreen() {
+        val (s, store) = settings()
+        assertEquals(true, s.voiceAssistantEnabled)
+        s.voiceAssistantEnabled = false
+        assertEquals(false, AppSettings(store).voiceAssistantEnabled)
+        assertEquals(null, s.voiceButtonPlace(VoiceButtonScreen.CHAT))
+        s.setVoiceButtonPlace(VoiceButtonScreen.CHAT, VoiceButtonPlace(0f, 2f))
+        assertEquals(VoiceButtonPlace(0f, 1f), AppSettings(store).voiceButtonPlace(VoiceButtonScreen.CHAT))
+        assertEquals(null, s.voiceButtonPlace(VoiceButtonScreen.LAUNCHER))
+        s.resetVoiceButtonPlaces()
+        assertEquals(null, s.voiceButtonPlace(VoiceButtonScreen.CHAT))
+    }
+
     /** Power saving is on by default on every platform and the switch persists. */
     @Test
     fun powerSaving_defaultsOn_andPersists() {
@@ -407,11 +421,11 @@ class AppSettingsTest {
         // than hunting for a row keyed by "".
         val (s, _) = settings()
         assertEquals("", s.sessionDrawerAnchor)
-        // Keys are session ids and header keys like "folder_srv|kontexta", so
+        // Keys are session ids and header keys like "folder_srv|korvetta", so
         // the value must survive verbatim: any mangling here silently degrades
         // into "restore did nothing".
-        s.sessionDrawerAnchor = "folder_srv-1|kontexta"
-        assertEquals("folder_srv-1|kontexta", s.sessionDrawerAnchor)
+        s.sessionDrawerAnchor = "folder_srv-1|korvetta"
+        assertEquals("folder_srv-1|korvetta", s.sessionDrawerAnchor)
     }
 
     @Test

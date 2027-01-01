@@ -48,6 +48,8 @@ import com.clauderemote.model.*
 import com.clauderemote.session.SessionOrchestrator
 import com.clauderemote.session.TabManager
 import com.clauderemote.session.takeEach
+import com.clauderemote.session.service.crp.layer.CrpFirst
+import com.clauderemote.session.service.crp.layer.TaggedExec
 import com.clauderemote.storage.AppSettings
 import com.clauderemote.storage.ServerStorage
 import com.clauderemote.ui.theme.AppearanceState
@@ -64,7 +66,7 @@ import kotlinx.coroutines.withContext
 
 enum class Screen {
     LAUNCHER, CONNECT, TERMINAL, SETTINGS, LOG_VIEWER, USAGE_DASHBOARD, HISTORY, ACCOUNTS,
-    ACCOUNT_USAGE, VELIN,
+    ACCOUNT_USAGE, VELIN, VOICE_TASKS,
 }
 
 @Composable
@@ -118,6 +120,7 @@ fun App(
     onKeyboardModeChange: ((Boolean) -> Unit)? = null,
     /** Move keyboard focus into the terminal view; false while it doesn't exist yet. */
     onFocusTerminal: (() -> Boolean)? = null,
+    tabFocus: TabFocus? = null,
     /**
      * Quick-access requests from outside the composition (Android launcher shortcuts and the quick-settings tile):
      * App takes each non-null value, sets it back to null and opens Jarvis or the Velín. A StateFlow, so a request
@@ -128,6 +131,8 @@ fun App(
     openSessionRequests: kotlinx.coroutines.flow.MutableStateFlow<String?>? = null,
     /** This session's terminal is on screen with the app in front, so its alert has been seen. */
     onSessionShown: ((String) -> Unit)? = null,
+    /** The voice assistant, one per process; null = this build has none. */
+    voice: com.clauderemote.voice.assistant.VoiceAssistant? = null,
 ) {
     val scope = rememberCoroutineScope()
     // Which chat-mentioned paths the server confirmed are real files.
@@ -347,6 +352,14 @@ fun App(
         if (id != activeTabId) sessionOrchestrator.switchTab(id)
     }
 
+    // Hoisted over the screens: a session picked on another one gets the keys when the terminal's screen comes up.
+    val focusMoves = remember(tabFocus) { tabFocus?.let { FocusMoves(it) } }
+    fun openPicked(id: String) {
+        focusMoves?.picked(id)
+        switchActiveSession(id)
+        currentScreen = Screen.TERMINAL
+    }
+
     // Tabs by their last use, the latest first: a closed tab gives way to the one used before it.
     var recentTabs by remember { mutableStateOf<List<String>>(emptyList()) }
     LaunchedEffect(activeTabId) {
@@ -449,6 +462,10 @@ fun App(
     // at 2 strikes (see scanRemoteSessions) so one flaky scan can't delete it.
     val stalePruneStrikes = remember { mutableMapOf<String, Int>() }
 
+    // The tmux names of this device's tabs on a server: a listing over crd that lacks one of them is confirmed.
+    fun openNames(server: SshServer): Set<String> =
+        tabManager.tabs.value.filter { it.server.id == server.id }.map { it.tmuxSessionName }.toSet()
+
     // V14/V16: quick connect starts a FRESH claude in the default folder under a name no session holds — see
     // pickQuickConnectName. The listing never pays a handshake of its own (`allowFresh = false`): the exec transport
     // or a counted channel of a transport the server already has; without one, or when it fails or hangs, the
@@ -460,7 +477,7 @@ fun App(
         // N7-3: read once the listing answered, not before it — a launch begun meanwhile is joined, not named around.
         ownTabs = { sessionOrchestrator.ownTmuxNames(server.id) },
         lastScan = remoteSessions.filter { it.server.id == server.id }.map { it.tmuxSession.name },
-    ) { com.clauderemote.connection.SshSessionHelper.withSession(server, allowFresh = false) { sess -> TmuxManager.listForFreshName(sess) } }
+    ) { TmuxManager.freshNameListing(server, openNames(server), totalMs = QUICK_CONNECT_LIST_MS, allowFresh = false) }
 
     // The Connect screen's listing of [server] (C2). V15: a NEW session's name must skip every name in use, not just
     // the listed ones: the launcher's last scan and this device's tabs always, the manifest when the listing ran. A
@@ -472,7 +489,7 @@ fun App(
         val opening = connectListing.open(fallbackTaken)
         return scope.launch {
             connectListing.load(opening, fallbackTaken) {
-                com.clauderemote.connection.SshSessionHelper.withSession(server, allowFresh = allowFresh) { sess -> TmuxManager.listForFreshName(sess) }
+                TmuxManager.freshNameListing(server, openNames(server), totalMs = CONNECT_LIST_MS, allowFresh = allowFresh)
             }
         }
     }
@@ -525,9 +542,7 @@ fun App(
                     servers.map { server ->
                         async {
                             server.id to try {
-                                com.clauderemote.connection.SshSessionHelper.withSession(server, 5000) { sess ->
-                                    TmuxManager.listSessions(sess).map { RemoteSession(server, it) }
-                                }
+                                TmuxManager.scanSessions(server, openNames(server))?.map { RemoteSession(server, it) }
                             } catch (_: Exception) {
                                 null
                             }
@@ -852,10 +867,28 @@ fun App(
         }
     }
 
+    // Declared here for openQuick, which the voice assistant's block below needs too. At the root: a dictation under way
+    // survives every change of the screen.
+    val voiceCapture = com.clauderemote.voice.assistant.rememberVoiceCapture()
+    val voiceStarter = remember(voice, voiceCapture) {
+        voice?.let { v ->
+            VoiceStarter(
+                v, voiceCapture, on = { appSettings.voiceAssistantEnabled },
+                background = com.clauderemote.session.AppBackground.background, notice = { quickNotice = it },
+            )
+        }
+    }
+
     fun openQuick(target: com.clauderemote.session.QuickTarget) = when (target) {
         com.clauderemote.session.QuickTarget.JARVIS -> openJarvis()
         com.clauderemote.session.QuickTarget.VELIN -> openVelin()
         com.clauderemote.session.QuickTarget.JARVIS_NEWS -> openVelin(VelinTab.JARVIS)
+        com.clauderemote.session.QuickTarget.DICTATE, com.clauderemote.session.QuickTarget.WRITE, com.clauderemote.session.QuickTarget.ASK -> {
+            scope.launch { voiceStarter?.open(target, isMobile) }
+            Unit
+        }
+        // the widget's list; switched off, the app just stays where it is
+        com.clauderemote.session.QuickTarget.TASKS -> if (voice != null && appSettings.voiceAssistantEnabled) currentScreen = Screen.VOICE_TASKS else Unit
         // the launcher shortcut "Mluvit s Jarvisem": his tab, and the mode from this foreground start (F5a)
         com.clauderemote.session.QuickTarget.JARVIS_TALK -> {
             openJarvis()
@@ -869,6 +902,91 @@ fun App(
         activeTabId == sessionOrchestrator.jarvisTabIdForWatch()
     val talkProblem by com.clauderemote.voice.conversation.JarvisTalk.problem.collectAsState()
     LaunchedEffect(talkProblem) { if (!onJarvisTab && currentScreen != Screen.VELIN) talkProblem?.let { quickNotice = it } }
+
+    // ── Voice assistant ────────────────────────────────────────────────────────────────────────────────────
+    // the switch and "vrátit tlačítko na místo" are in the settings, so both are read again with the screen
+    val voiceOn = voice != null && remember(currentScreen) { appSettings.voiceAssistantEnabled }
+    val voiceServerId = remember(visibleTabs, remoteSessions) { sessionOrchestrator.jarvisServer(visibleTabs, remoteSessions)?.id }
+    val voiceTargets = remember(visibleTabs, sessionActivities, voiceServerId) {
+        voiceTargets(visibleTabs, sessionActivities, voiceServerId, sessionOrchestrator.jarvisTabIdForWatch())
+    }
+    var terminalOverVoice by remember { mutableStateOf(false) }
+    val voiceDesk = remember(voice) {
+        voice?.let { v ->
+            // the flows' current values: the desk outlives the composition that made it
+            fun shownTabs() = pendingCloses.state.value.visibleOf(tabManager.tabs.value)
+            fun serverId() = sessionOrchestrator.jarvisServer(shownTabs(), remoteSessions)?.id
+            VoiceDesk(
+                v, PromptDrafts.shared,
+                tabOf = { name ->
+                    val jarvis = if (name == null) sessionOrchestrator.jarvisTabIdForWatch() else null
+                    shownTabs().firstOrNull { if (name == null) it.id == jarvis else it.tmuxSessionName == name && it.server.id == serverId() }
+                },
+                showTab = { openPicked(it.id) },
+                attach = { name ->
+                    val remote = remoteSessions.firstOrNull { it.tmuxSession.name == name && it.server.id == serverId() }
+                    if (remote != null) attachRemote(remote)
+                    remote != null
+                },
+                showScreen = { screen ->
+                    when (screen) {
+                        "velin" -> openVelin()
+                        "tasks" -> currentScreen = Screen.VOICE_TASKS
+                        "settings" -> currentScreen = Screen.SETTINGS
+                        "history" -> currentScreen = Screen.HISTORY
+                        "launcher" -> currentScreen = Screen.LAUNCHER
+                    }
+                },
+                notice = { quickNotice = it },
+            )
+        }
+    }
+    if (voice != null) {
+        val said by voice.notice.collectAsState()
+        LaunchedEffect(said) { said?.let { quickNotice = it; voice.noticeShown() } }
+        // What is due and what waits, for the entry in the Launcher and the Velín; it also sends the dictations that wait.
+        val away by com.clauderemote.session.AppBackground.background.collectAsState()
+        val voiceServerUp = visibleTabs.any { it.server.id == voiceServerId && it.status == SessionStatus.ACTIVE }
+        val entryShown = currentScreen == Screen.LAUNCHER || currentScreen == Screen.VELIN
+        var readAtMs by remember { mutableStateOf(0L) }
+        LaunchedEffect(away) { if (away) voice.flushDraft() }
+        LaunchedEffect(voiceOn, voiceServerUp, entryShown, away) {
+            val now = System.currentTimeMillis()
+            if (!voiceOn || !voiceServerUp || !entryShown || away || now - readAtMs < VOICE_READ_MS) return@LaunchedEffect
+            readAtMs = now
+            voice.refresh()
+        }
+    }
+    val voiceTasksRow: (@Composable () -> Unit)? = if (voice == null || !voiceOn) null else {
+        {
+            val overview by voice.overview.collectAsState()
+            val waiting by voice.pending.collectAsState()
+            VoiceTasksRow(overview, waiting.size, System.currentTimeMillis(), onOpen = { currentScreen = Screen.VOICE_TASKS })
+        }
+    }
+    // where the user has put the button, by screen
+    val voicePlaces = remember(currentScreen) {
+        mutableStateMapOf<com.clauderemote.storage.VoiceButtonScreen, com.clauderemote.storage.VoiceButtonPlace>().apply {
+            com.clauderemote.storage.VoiceButtonScreen.entries.forEach { s -> appSettings.voiceButtonPlace(s)?.let { put(s, it) } }
+        }
+    }
+    val voiceButtonOn = voiceOn && voice?.serverOff?.collectAsState()?.value == false
+    @Composable
+    fun VoiceButtonOn(screen: com.clauderemote.storage.VoiceButtonScreen, dialog: Boolean, home: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier) {
+        val v = voice ?: return
+        val phase by v.phase.collectAsState()
+        val off by v.serverOff.collectAsState()
+        val keyboard = keyboardOpen()
+        if (!voiceButtonShown(voiceOn, off, phase, keyboard && screen == com.clauderemote.storage.VoiceButtonScreen.LAUNCHER, dialog)) return
+        val hideKeyboard = rememberHideKeyboard()
+        VoiceButton(
+            voicePlaces[screen], onPlace = { voicePlaces[screen] = it; appSettings.setVoiceButtonPlace(screen, it) },
+            // the field wants the keyboard: it is not taken away first
+            onDictate = { if (keyboard && !appSettings.voiceTextMode) hideKeyboard(); v.dictate(voiceCapture) },
+            onJarvis = { openQuick(com.clauderemote.session.QuickTarget.JARVIS_TALK) },
+            modifier = modifier, home = home,
+        )
+    }
 
     // Requests from outside (launcher shortcuts, the tile): taken once, then cleared.
     LaunchedEffect(quickAccessRequests) {
@@ -1117,8 +1235,7 @@ fun App(
         if (!com.clauderemote.session.RecentlyClosed.canGoTo(tmuxName)) return
         closedListDialog = false
         tabManager.tabs.value.firstOrNull { it.server.id == entry.serverId && it.tmuxSessionName == tmuxName }?.let {
-            switchActiveSession(it.id)
-            currentScreen = Screen.TERMINAL
+            openPicked(it.id)
             return
         }
         val server = serverList.firstOrNull { it.id == entry.serverId } ?: return
@@ -1338,34 +1455,18 @@ fun App(
         } else {
             WindowInsets.systemBars.union(WindowInsets.ime)
         }
-        val invertModifier = if (invertColors && !isMobile) {
-            Modifier.drawWithContent {
-                val paint = Paint().apply {
-                    colorFilter = ColorFilter.colorMatrix(
-                        ColorMatrix(floatArrayOf(
-                            -1f, 0f, 0f, 0f, 255f,
-                            0f, -1f, 0f, 0f, 255f,
-                            0f, 0f, -1f, 0f, 255f,
-                            0f, 0f, 0f, 1f, 0f,
-                        ))
-                    )
-                }
-                drawIntoCanvas { canvas ->
-                    canvas.saveLayer(Rect(Offset.Zero, size), paint)
-                    drawContent()
-                    canvas.restore()
-                }
-            }
-        } else Modifier
+        val invertModifier = if (invertColors && !isMobile) Modifier.invertedColors() else Modifier
         // Ctrl+Shift+J / Ctrl+Shift+D on every screen; first, so the terminal's own handler never sees them.
         HostKeyBannerColumn(onEditServer = { id ->
             serverStorage.getServer(id)?.let { editingServer = it; showServerDialog = true }
         }) {
-        Box(modifier = Modifier.weight(1f).fillMaxWidth().then(invertModifier).onPreviewKeyEvent { e ->
+        Box(modifier = Modifier.fillMaxSize().then(invertModifier).onPreviewKeyEvent { e ->
             when (AppShortcuts.match(e)) {
                 AppShortcut.JARVIS -> { openJarvis(); true }
                 AppShortcut.VELIN -> { openVelin(); true }
                 AppShortcut.JARVIS_TALK -> { openQuick(com.clauderemote.session.QuickTarget.JARVIS_TALK); true }
+                AppShortcut.DICTATE -> { voiceStarter?.key(); true }
+                AppShortcut.WRITE -> { voiceStarter?.write(); true }
                 else -> false
             }
         }) {
@@ -1444,10 +1545,7 @@ fun App(
                             serverStorage.updateServer(server.copy(favorite = !server.favorite))
                             refreshServers()
                         },
-                        onResumeSession = { session ->
-                            switchActiveSession(session.id)
-                            currentScreen = Screen.TERMINAL
-                        },
+                        onResumeSession = { session -> openPicked(session.id) },
                         onSessionLongPress = { session -> sessionMenuId = session.id },
                         priorities = priorities,
                         onTogglePriority = { serverId, name -> sessionOrchestrator.favorites.toggle(serverId, name) },
@@ -1468,6 +1566,15 @@ fun App(
                             recentlyClosedSection(compact = false, showEmpty = false, collapsible = true,
                                 onHistory = { currentScreen = Screen.HISTORY })
                         },
+                        voiceTasks = voiceTasksRow,
+                        voiceButton = voiceButtonOn,
+                    )
+                }
+
+                Screen.VOICE_TASKS -> {
+                    if (voice == null) LaunchedEffect(Unit) { currentScreen = Screen.LAUNCHER }
+                    else VoiceTasksScreen(
+                        voice, voiceTargets, onBack = { goBack() }, onDictate = { voice.speak(voiceCapture) }, onLook = { voiceDesk?.look(it) },
                     )
                 }
 
@@ -1498,101 +1605,7 @@ fun App(
                             // per click over the Cloudflare tunnel.
                             onScanFolders = { path ->
                                 try {
-                                    // Dispatchers.IO is not optional here. The
-                                    // caller is a rememberCoroutineScope(), i.e.
-                                    // Main, and withSession only wraps connect()
-                                    // in IO — block(sess) runs on the CALLER's
-                                    // context, and on the pooled-reuse path it
-                                    // returns before any dispatch at all. Without
-                                    // this the channel connect and the read would
-                                    // block the UI thread for the whole
-                                    // handshake: the spinner could not even
-                                    // animate, and on Android that is an ANR.
-                                    withContext(Dispatchers.IO) {
-                                    com.clauderemote.connection.SshSessionHelper.withSession(server) { sess ->
-                                        // runInterruptible, not a plain blocking
-                                        // call. kotlinx cancellation is
-                                        // cooperative and this chain has no
-                                        // suspension point, so the caller's 15s
-                                        // withTimeoutOrNull would mark the job
-                                        // cancelled and then sit waiting for the
-                                        // read regardless — a timeout in name
-                                        // only. This maps cancellation onto
-                                        // Thread.interrupt(), which the channel's
-                                        // stream honours: it is a
-                                        // PipedInputStream (jsch 0.2.21:
-                                        // PassiveInputStream -> MyPipedInputStream
-                                        // -> java.io.PipedInputStream), whose
-                                        // read() waits in wait(1000) loops and
-                                        // turns InterruptedException into
-                                        // InterruptedIOException — an IOException
-                                        // the catch below already handles.
-                                        suspend fun exec(cmd: String): String =
-                                            kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
-                                            val ch = sess.openChannel("exec") as com.jcraft.jsch.ChannelExec
-                                            try {
-                                                ch.setCommand(cmd)
-                                                // Two unrelated JSch calls hide
-                                                // behind one Kotlin property name:
-                                                // setInputStream is the remote
-                                                // STDIN (we send nothing) and
-                                                // getInputStream is its STDOUT.
-                                                // Spelled out so the asymmetry
-                                                // does not read as a typo. The
-                                                // getter must precede connect().
-                                                ch.setInputStream(null)
-                                                val input = ch.getInputStream()
-                                                com.clauderemote.connection.ChannelMeter.connect(ch, 8000, "ui-exec")
-                                                // Bounded read: MAX_DIRS is
-                                                // enforced only by `head` INSIDE
-                                                // the remote command, i.e. only by
-                                                // a cooperative server. A wedged or
-                                                // hostile one that streams forever
-                                                // would OOM the client through
-                                                // readText().
-                                                val cap = RemoteDirScan.MAX_OUTPUT_CHARS
-                                                val reader = input.bufferedReader()
-                                                val sb = StringBuilder()
-                                                val buf = CharArray(8192)
-                                                while (sb.length < cap) {
-                                                    val n = reader.read(
-                                                        buf, 0, minOf(buf.size, cap - sb.length)
-                                                    )
-                                                    if (n < 0) break
-                                                    sb.appendRange(buf, 0, n)
-                                                }
-                                                sb.toString()
-                                            } finally {
-                                                // The CHANNEL only, never the
-                                                // session: withSession may have
-                                                // handed us a pooled transport
-                                                // other features are using, and it
-                                                // owns that lifetime. In a finally
-                                                // because a throwing or interrupted
-                                                // read used to leak the channel —
-                                                // disconnect sat on the success
-                                                // path alone.
-                                                try { ch.disconnect() } catch (_: Exception) {}
-                                            }
-                                        }
-                                        val scanned = RemoteDirScan.parse(
-                                            path, exec(RemoteDirScan.command(path))
-                                        )
-                                        // `find -printf` is GNU-only, so a BSD or
-                                        // macOS server returns NO dirs section at
-                                        // all — retry one level with `ls` on the
-                                        // same (already open) transport. Gated on
-                                        // `parsed`, not on emptiness: a GNU server
-                                        // reporting a genuinely empty directory is
-                                        // a real answer, and treating it as a
-                                        // failure spent a second exec every time.
-                                        if (!scanned.parsed) {
-                                            RemoteDirScan.parseFallback(
-                                                path, exec(RemoteDirScan.fallbackCommand(path))
-                                            )
-                                        } else scanned
-                                    }
-                                    }
+                                    scanRemoteFolders(server, path)
                                 } catch (e: kotlinx.coroutines.CancellationException) {
                                     // Never swallowed: it is how the caller's
                                     // scope tears this down, not a scan failure.
@@ -1890,6 +1903,7 @@ fun App(
                         hardwareKeyboard = hardwareKeyboard,
                         externalShortcuts = externalShortcuts,
                         onFocusTerminal = onFocusTerminal,
+                        focusMoves = focusMoves,
                         onKeyboardModeChange = onKeyboardModeChange,
                         onOpenLoginUrl = { url -> onOpenUrl?.invoke(url) },
                         onSubmitLoginCode = { code ->
@@ -1936,6 +1950,8 @@ fun App(
                         onReopenClosed = { reopenLastClosed() },
                         onOpenJarvis = { openJarvis() },
                         onOpenJarvisTalk = { openQuick(com.clauderemote.session.QuickTarget.JARVIS_TALK) },
+                        onDictate = { voiceStarter?.key() },
+                        onWrite = { voiceStarter?.write() },
                         onOpenVelin = { openVelin() },
                         closedPaletteEntries = closedPaletteEntries,
                         onPaletteOpened = { loadRecentlyClosed() },
@@ -1950,6 +1966,18 @@ fun App(
                         transcriptEntries = activeTranscript,
                         transcriptHistory = activeHistory,
                         awaitingChoice = awaitingChoice,
+                        // never over a question of Claude: the button would cover its answers
+                        chatOverlay = {
+                            VoiceButtonOn(com.clauderemote.storage.VoiceButtonScreen.CHAT, dialog = awaitingChoice, home = VOICE_BUTTON_CHAT)
+                        },
+                        // Claude's questions are answered in the terminal too
+                        terminalOverlay = {
+                            VoiceButtonOn(com.clauderemote.storage.VoiceButtonScreen.TERMINAL, dialog = awaitingChoice, home = VOICE_BUTTON_TERMINAL)
+                        },
+                        onDictateInBar = if (voiceButtonOn) ({ voiceStarter?.key() }) else null,
+                        // not while the button only hides for a moment (a dictation, a dialog): the chat would jump
+                        chatEndRoom = if (voiceButtonOn) voiceButtonRoom(voicePlaces[com.clauderemote.storage.VoiceButtonScreen.CHAT]) else 0.dp,
+                        onTerminalCovers = { terminalOverVoice = it },
                         dialogs = dialogs,
                         onDialogAct = { sid, shown, act -> sessionOrchestrator.dialogCards.answer(sid, shown, act) },
                         autoOpenTerminalOnPrompt = appSettings.autoOpenTerminalOnPrompt,
@@ -2140,8 +2168,7 @@ fun App(
                         // still in its undo window is "Vrátit".
                         onOpenSession = { session ->
                             sessionOrchestrator.reclaimPendingClose(session.id)
-                            switchActiveSession(session.id)
-                            currentScreen = Screen.TERMINAL
+                            openPicked(session.id)
                         },
                         onAttachRemote = { remote -> attachRemote(remote) },
                         onAccountUsage = { currentScreen = Screen.ACCOUNT_USAGE },
@@ -2163,6 +2190,7 @@ fun App(
                         openSeq = velinOpenSeq,
                         replies = velinReplies,
                         onNotice = { quickNotice = it },
+                        voiceTasks = voiceTasksRow,
                     )
                 }
 
@@ -2201,6 +2229,7 @@ fun App(
                         loading = historyLoading,
                         liveUuids = liveUuids,
                         totalCount = history.totalCount,
+                        incomplete = history.incomplete,
                         failedServers = history.failed,
                         listState = historyListState,
                         onBack = { goBack() },
@@ -2241,8 +2270,7 @@ fun App(
                             val tab = tabs.firstOrNull { it.claudeSessionId == hist.uuid }
                             if (tab != null) {
                                 sessionOrchestrator.reclaimPendingClose(tab.id)
-                                switchActiveSession(tab.id)
-                                currentScreen = Screen.TERMINAL
+                                openPicked(tab.id)
                             }
                             // No remote-tmux fallback here: if uuid is in liveUuids
                             // there must be an open tab. If none, fall through silently
@@ -2255,6 +2283,15 @@ fun App(
                 }
             }
         }
+
+        // above the "+", never over it nor over the top bar
+        if (currentScreen == Screen.LAUNCHER) VoiceButtonOn(
+            com.clauderemote.storage.VoiceButtonScreen.LAUNCHER, dialog = false, home = VOICE_BUTTON_LAUNCHER, modifier = Modifier.windowInsetsPadding(insets).padding(top = 64.dp),
+        )
+        if (voice != null && voiceDesk != null) VoicePanel(
+            voice, voiceCapture, voiceTargets, voiceDesk, onTasks = { currentScreen = Screen.VOICE_TASKS }, overTerminal = terminalOverVoice, onOpenUrl = onOpenUrl,
+            enterSaves = !isMobile,
+        )
         }
 
         // Server add/edit dialog
@@ -2457,6 +2494,28 @@ fun App(
     }
 }
 
+/** "Invert colours" of the desktop: the light form of the whole window. */
+internal fun Modifier.invertedColors(): Modifier = drawWithContent {
+    val paint = Paint().apply {
+        colorFilter = ColorFilter.colorMatrix(
+            ColorMatrix(floatArrayOf(
+                -1f, 0f, 0f, 0f, 255f,
+                0f, -1f, 0f, 0f, 255f,
+                0f, 0f, -1f, 0f, 255f,
+                0f, 0f, 0f, 1f, 0f,
+            ))
+        )
+    }
+    drawIntoCanvas { canvas ->
+        canvas.saveLayer(Rect(Offset.Zero, size), paint)
+        drawContent()
+        canvas.restore()
+    }
+}
+
+/** The entry of the voice assistant reads its numbers at most this often. */
+private const val VOICE_READ_MS = 60_000L
+
 /** How long the quick-access notice ("Jarvis neběží") stays before it goes by itself. */
 private const val QUICK_NOTICE_MS = 3_500L
 
@@ -2620,3 +2679,72 @@ internal suspend fun pickQuickConnectName(
         taken = (listed.orEmpty() + lastScan) - ownTabs(),
     )
 }
+
+/** What the folder picker waits for one scan at most (`ConnectScreen`), and so what crd gets. */
+private const val FOLDER_SCAN_MS = 15_000L
+
+/**
+ * The folders under [path] on [server] in one round trip; throws when it gave no answer.
+ *
+ * `find -printf` is GNU-only, so a BSD or macOS server returns NO dirs section at all and gets one level with `ls`, on the
+ * same (already open) transport. Gated on `parsed`, not on emptiness: a GNU server reporting a genuinely empty directory is
+ * a real answer, and treating it as a failure spent a second exec every time.
+ *
+ * Dispatchers.IO is not optional: the caller is Main, and withSession runs its block on the CALLER's context — the channel
+ * connect and the read would block the UI thread for the whole handshake (on Android an ANR).
+ */
+internal suspend fun scanRemoteFolders(server: SshServer, path: String): com.clauderemote.model.RemoteDirTree = withContext(Dispatchers.IO) {
+    val cmd = RemoteDirScan.command(path)
+    val fallbackCmd = RemoteDirScan.fallbackCommand(path)
+    var listed: String? = null
+    val scanned = RemoteDirScan.parse(path, CrpFirst.read(server.id, tag = TaggedExec.DIR_LIST, cmd = cmd, totalMs = FOLDER_SCAN_MS) { leftMs ->
+        CrpFirst.within(leftMs, FOLDER_SCAN_MS) {
+            com.clauderemote.connection.SshSessionHelper.withSession(server, minOf(10_000, leftMs).toInt()) { sess ->
+                readCapped(sess, cmd).also { if (!RemoteDirScan.parse(path, it).parsed) listed = readCapped(sess, fallbackCmd) }
+            }
+        }
+    } ?: throw java.io.IOException("no answer to the folder scan"))
+    if (scanned.parsed) return@withContext scanned
+    val ls = listed ?: CrpFirst.read(server.id, tag = TaggedExec.DIR_LIST, cmd = fallbackCmd, totalMs = FOLDER_SCAN_MS) { leftMs ->
+        CrpFirst.within(leftMs, FOLDER_SCAN_MS) {
+            com.clauderemote.connection.SshSessionHelper.withSession(server, minOf(10_000, leftMs).toInt()) { sess -> readCapped(sess, fallbackCmd) }
+        }
+    }
+    RemoteDirScan.parseFallback(path, ls ?: throw java.io.IOException("no answer to the folder listing"))
+}
+
+/**
+ * runInterruptible, not a plain blocking call: cancellation is cooperative and this chain has no suspension point, so the
+ * caller's withTimeoutOrNull would mark the job cancelled and then sit waiting for the read regardless. It maps cancellation
+ * onto Thread.interrupt(), which the channel's stream honours (jsch 0.2.21: a java.io.PipedInputStream, whose read() waits in
+ * wait(1000) loops and turns InterruptedException into an IOException).
+ *
+ * The read is bounded: MAX_DIRS is enforced only by `head` INSIDE the remote command, i.e. only by a cooperative server. A
+ * wedged or hostile one that streams forever would OOM the client through readText().
+ */
+private suspend fun readCapped(sess: com.jcraft.jsch.Session, cmd: String): String =
+    kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
+        val ch = sess.openChannel("exec") as com.jcraft.jsch.ChannelExec
+        try {
+            ch.setCommand(cmd)
+            // Two unrelated JSch calls hide behind one Kotlin property name: setInputStream is the remote STDIN (we send
+            // nothing) and getInputStream is its STDOUT. The getter must precede connect().
+            ch.setInputStream(null)
+            val input = ch.getInputStream()
+            com.clauderemote.connection.ChannelMeter.connect(ch, 8000, "ui-exec")
+            val cap = RemoteDirScan.MAX_OUTPUT_CHARS
+            val reader = input.bufferedReader()
+            val sb = StringBuilder()
+            val buf = CharArray(8192)
+            while (sb.length < cap) {
+                val n = reader.read(buf, 0, minOf(buf.size, cap - sb.length))
+                if (n < 0) break
+                sb.appendRange(buf, 0, n)
+            }
+            sb.toString()
+        } finally {
+            // The CHANNEL only, never the session: withSession may have handed us a pooled transport other features are
+            // using, and it owns that lifetime.
+            try { ch.disconnect() } catch (_: Exception) {}
+        }
+    }

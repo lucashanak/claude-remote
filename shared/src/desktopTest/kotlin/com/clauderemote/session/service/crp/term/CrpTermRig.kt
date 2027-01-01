@@ -6,6 +6,7 @@ import com.clauderemote.session.service.LinkState
 import com.clauderemote.session.service.crp.FakeAttemptStore
 import com.clauderemote.session.service.crp.FakeCrd
 import com.clauderemote.session.service.crp.codec.CrpFrame
+import com.clauderemote.session.service.crp.codec.CrpSee
 import com.clauderemote.session.service.crp.codec.CrpType
 import com.clauderemote.session.service.crp.conn.CrpStreamDeps
 import com.clauderemote.session.service.crp.ev.CrpEvSource
@@ -32,6 +33,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 /** The terminals of a [CrpLayer] over [FakeCrd] in virtual time. The daemon answers PINGs while [alive]; the rest a test plays. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -109,6 +111,7 @@ internal class CrpTermRig(val ts: TestScope, evFactory: (CrpStreamDeps) -> CrpEv
                 }
             }
         } while (more)
+        fake.all.forEach { c -> assertNull(c.violation, "crd would end the whole connection") }
     }
 
     fun pass(ms: Long) {
@@ -144,6 +147,17 @@ internal class CrpTermRig(val ts: TestScope, evFactory: (CrpStreamDeps) -> CrpEv
         }
         val notices = ArrayList<TermNotice>()
         override fun notice(n: TermNotice) { notices += n }
+        /** The questions about Claude's box, and how each is answered. */
+        var asks = 0
+        var onAsk: ((Boolean) -> Unit) -> Unit = { it(true) }
+        override fun takesText(answer: (Boolean) -> Unit) { asks++; onAsk(answer) }
+
+        /** What the display shows, and how the question is answered. */
+        var box = false
+        var other: CrpSee? = null
+        var looks = 0
+        var onLook: ((CrpSee?) -> Unit) -> Unit = { it(if (box) CrpSee.BOX else other) }
+        override fun shows(answer: (CrpSee?) -> Unit) { looks++; onLook(answer) }
         var arrivals = 0
         override fun arrived() { arrivals++ }
         override fun ended(state: String?, reason: String?) { ended += state to reason; onEnded() }

@@ -209,7 +209,7 @@ object JarvisAccountView {
         else -> "automatický výběr: $a"
     }
 
-    /** "hanakl@… → lukashanak@… (došel týden)". */
+    /** "havell@… → liborhavel@… (došel týden)". */
     fun switchText(s: JarvisAccountSwitch, now: Long, accounts: Map<String, String> = emptyMap()): String {
         fun l(slot: String?) = slot?.let { accounts[it] ?: label(it, null) } ?: "?"
         val whenText = s.atMs?.let { "před " + com.clauderemote.ui.Velin.formatAge(it, now) } ?: s.atText

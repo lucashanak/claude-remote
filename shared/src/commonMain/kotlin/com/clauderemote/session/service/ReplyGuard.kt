@@ -1,6 +1,7 @@
 package com.clauderemote.session.service
 
 import com.clauderemote.model.SessionActivity
+import com.clauderemote.ui.sendableText
 
 /** What a reply from outside the app (phone notification, watch) answers. */
 enum class PromptKind {
@@ -61,8 +62,12 @@ enum class RefuseReason(val message: String) {
     MAYBE_SENT("Možná odesláno – zkontroluj v aplikaci"),
     /** The text went in, but the prompt moved before Enter: it waits in the input, unsent. */
     TYPED_NOT_SENT("Text je napsaný, ale neodeslaný – dokonči v aplikaci"),
+    /** Neither Claude's input box nor the question the text answers is on the screen (a dialog, a panel, a pane scrolled back). Nothing typed. */
+    NO_INPUT_BOX("Terminál teď text nepřijme, nic se nenapsalo – otevři aplikaci"),
     /** Jarvis' conversation mode (F5a): his input box holds a draft (or could not be read), so nothing is typed. */
     DRAFT_IN_INPUT("Ve vstupu je rozepsaný text – dokonči ho v aplikaci"),
+    /** The tab's last connection may still deliver what was typed into it: it would come behind this answer. */
+    OLD_INPUT("Staré spojení ještě dobíhá – zkus to za chvíli"),
     /** Android restarted the process only to deliver the answer: there is no connection, and nothing is sent later. */
     APP_NOT_RUNNING("Aplikace neběží – otevři ji a odpověz"),
 }
@@ -208,40 +213,63 @@ object ReplyGuard {
     const val SERVER_TOKEN = "CR_REPLY"
 
     /**
-     * tmux reads an argument ending in `;` as a command separator (the `;` is dropped and the
-     * rest of the argv runs as a new command); `\;` keeps it literal. Only the LAST character
-     * matters, and the rule also covers a text that already ends in `\;`.
-     */
-    internal fun tmuxLiteral(text: String): String = if (text.endsWith(";")) text.dropLast(1) + "\\;" else text
-
-    /**
      * One shell command that checks the pane's newest hook event against [expect] and, only if
      * it matches, types [text] into the MAIN pane of tmux session [tmux] (the first pane of
      * `list-panes -s`: the one whose Claude writes the events; a split or a teammate pane is
      * never the target) and presses Enter. Check and keys run in the same shell on the server,
      * so the gap between them is milliseconds instead of a round trip.
      *
-     * [approve] (`y` / `n`): text and Enter in ONE tmux call, no gap at all. Free text is typed
-     * first and Enter follows 0.1 s later (a paste needs to settle); the newest line is read
-     * again right before Enter, and if it moved (a dialog opened meanwhile) Enter is not sent —
-     * the typed text stays in the input, but no selector default gets picked.
+     * [approve] (`y` / `n`): one key, checked against the screen. Free text goes in as a paste and Enter follows once it is
+     * seen, each only while the input box (or the question it answers) is on the screen, looked at in the same tmux call ([TEXT]).
      *
      * [emptyInput] (Jarvis' conversation mode): right before the first key the pane is captured and its input box must
-     * be empty, as [InputBoxAwk] reads it. A draft, or no box at all (another screen),
-     * prints `CR_REPLY DRAFT` and nothing is typed: the spoken text would be glued to whatever was typed there.
+     * be empty, as [InputBoxAwk] reads it. A draft prints `CR_REPLY DRAFT` and nothing is typed: the spoken text would be glued to
+     * whatever was typed there. No empty box to be seen (a dialog, another screen, shell mode, a draft whose first row is scrolled away) is `NOBOX`.
      *
      * `claude-remote-ev <EV> <name_b64> <epoch_ms> <pid> <extra_b64>` lines come from
      * [HookCommands.EVENTS_PATH]; legacy Stop markers (`claude-remote-notify <name> <epoch_s>`)
      * from both marker files the notify watcher tails (the newest epoch wins). A switched-off or
      * full events file counts as "no hooks". Prints `CR_REPLY SENDING` before the first key and
-     * then `CR_REPLY SENT`, or one of `STALE|STALE_TYPED|QUEUED|UNPROVEN|NOHOOKS|NOPANE|DRAFT|FAILED`.
+     * then `CR_REPLY SENT`, or one of `STALE|STALE_TYPED|QUEUED|UNPROVEN|NOBOX|NOHOOKS|NOPANE|DRAFT|FAILED|CLAIMED|NOCLAIM`. For bash, on
+     * stdin ([StdinScript]): the checks and the text outgrow an exec request.
+     *
+     * [once] (the voice assistant): of two devices that send one message only one types it; the other one gets `CLAIMED`, asked before
+     * everything else and again before every refusal: the text the first one typed is what makes the session busy or its input full, and it
+     * may have come after the first question. How the claim is taken: [TEXT].
      */
     // Spelled out at every call, not kept in a shell variable: an unquoted `$TM` is not
     // word-split by zsh, and the login shell of the exec is the server's choice.
     private const val TMUX_CAPPED = "timeout -k 1 2 tmux -u"
 
-    fun serverCommand(tmux: String, expect: ServerExpectation, text: String, approve: Boolean = false, emptyInput: Boolean = false): String =
-        build(tmux, expect, text, approve, emptyInput, checkOnly = false)
+    /** One message of the voice assistant: [id] names it on the server, [again] = the user's own word to send it once more. */
+    data class Once(val id: String, val again: Boolean = false) {
+        init { require(ID.matches(id)) { "not an id" } }
+
+        private companion object { val ID = Regex("[A-Za-z0-9-]{1,80}") }
+    }
+
+    /** Where the claims of [Once] lie: an empty directory each, `mkdir` makes it for one of those who ask. */
+    internal const val CLAIMS_PATH = ".claude-remote/voice/sends"
+
+    private fun claim(once: Once) = "\"\$HOME/$CLAIMS_PATH/${once.id}\""
+
+    /** `again` = the user knows that somebody may have typed it: the claim does not stop it. */
+    private fun asksForClaim(once: Once?) = once != null && !once.again
+
+    /** Asks whether somebody has taken the claim of [once], without taking it; [claimResult] reads the answer. */
+    fun claimCommand(once: Once): String = "if [ -d ${claim(once)} ]; then echo '$SERVER_TOKEN CLAIMED'; else echo '$SERVER_TOKEN FREE'; fi"
+
+    /** null = the server did not say. */
+    fun claimResult(output: String?): Boolean? = when {
+        output == null -> null
+        output.lineSequence().any { it.trim() == "$SERVER_TOKEN CLAIMED" } -> true
+        output.lineSequence().any { it.trim() == "$SERVER_TOKEN FREE" } -> false
+        else -> null
+    }
+
+    fun serverCommand(
+        tmux: String, expect: ServerExpectation, text: String, approve: Boolean = false, emptyInput: Boolean = false, once: Once? = null,
+    ): String = build(tmux, expect, text, approve, emptyInput, checkOnly = false, once = once)
 
     /**
      * F5d: the same checks as [serverCommand] with `emptyInput` against an idle session — the last hook event is
@@ -288,6 +316,7 @@ object ReplyGuard {
         emptyInput: Boolean,
         checkOnly: Boolean,
         onIdle: String? = null,
+        once: Once? = null,
     ): String {
         val decide = when (expect) {
             is ServerExpectation.Dialog -> {
@@ -308,7 +337,6 @@ object ReplyGuard {
                 "case \"\$L\" in '') W=NOHOOKS;; 'perm '*|'ask '*|'end '*) W=STALE;; *) OK=1;; esac"
         }
         val name = sq(tmux)
-        val keys = sq(tmuxLiteral(text))
         val send = if (approve) {
             // Claude 2.1.32x's Confirmation keys (verified live 2026-11-11 on a permission dialog): Enter = the focused
             // option, Escape = no. There is NO `y`/`n` binding: the old `n` + Enter was ignored and the Enter then
@@ -331,15 +359,9 @@ object ReplyGuard {
                 else -> "echo '$SERVER_TOKEN FAILED'"
             }
         } else {
-            // emptyInput (the conversation mode): SENT carries the server's ms right before Enter, so the app reads
-            // only a Stop after it as the answer (a wake's Stop still in flight is older)
-            val sent = if (emptyInput) "T=\$(date +%s%3N 2>/dev/null); " else ""
-            val sentEcho = if (emptyInput) "echo \"$SERVER_TOKEN SENT \$T\"" else "echo '$SERVER_TOKEN SENT'"
-            "if $TMUX_CAPPED send-keys -t \"\$P\" -l -- $keys 2>/dev/null; then sleep 0.1; rd; " +
-                "if [ \"\$L\" != \"\$L0\" ]; then echo '$SERVER_TOKEN STALE_TYPED'; " +
-                "else ${sent}if $TMUX_CAPPED send-keys -t \"\$P\" Enter 2>/dev/null; then $sentEcho; " +
-                "else echo '$SERVER_TOKEN FAILED'; fi; fi; else echo '$SERVER_TOKEN FAILED'; fi"
+            "\n" + typed(sendableText(text), question = (expect as? ServerExpectation.Dialog)?.ev == "ask", timed = emptyInput, once = once)
         }
+        fun refuse(token: String) = if (asksForClaim(once)) "no $token" else "echo '$SERVER_TOKEN $token'"
         // tac reads the file from its end: the pane's newest line is found without scanning
         // 20 MB of other panes' history.
         // Every tmux call is capped ([TMUX_CAPPED]): a hung tmux server would otherwise hold the
@@ -350,7 +372,10 @@ object ReplyGuard {
         // compares exactly `<ev> <ms>`, as before.
         val evPrint = if (expect is ServerExpectation.IdleOrLimited) "\$2\" \"\$4\" \"\$6" else "\$2\" \"\$4"
         val limFn = (expect as? ServerExpectation.IdleOrLimited)?.let { limitedFunction(it.claudeSessionId) }.orEmpty()
-        return limFn + "N=\$(printf '%s' $name | base64 -w0); " +
+        // `no` = a refusal, unless another device has taken the claim meanwhile
+        val claimedFirst = if (once != null && asksForClaim(once)) "no() { if [ -d ${claim(once)} ]; then echo '$SERVER_TOKEN CLAIMED'; else echo \"$SERVER_TOKEN \$1\"; fi; }; " +
+            "if [ -d ${claim(once)} ]; then echo '$SERVER_TOKEN CLAIMED'; else " else ""
+        return limFn + claimedFirst + "N=\$(printf '%s' $name | base64 -w0); " +
             "E=\"\$HOME/${HookCommands.EVENTS_PATH.removePrefix("~/")}\"; OK=0; W=STALE; " +
             "rd() { L=''; SZ=\$(stat -c %s \"\$E\" 2>/dev/null || echo 0); " +
             "if [ ! -f \"\$HOME/${HookCommands.OFF_SWITCH_PATH.removePrefix("~/")}\" ] && " +
@@ -362,10 +387,11 @@ object ReplyGuard {
             "$decide; " +
             "if [ \"\$OK\" = 1 ]; then " +
             "P=\$($TMUX_CAPPED list-panes -s -t ${sq("=$tmux:")} -F '#{pane_id}' 2>/dev/null | head -n 1); " +
-            "if [ -z \"\$P\" ]; then echo '$SERVER_TOKEN NOPANE'; " +
-            (if (emptyInput) "elif [ \"\$($TMUX_CAPPED capture-pane -p -e -t \"\$P\" 2>/dev/null | $DRAFT_AWK)\" != 0 ]; then echo '$SERVER_TOKEN DRAFT'; " else "") +
+            "if [ -z \"\$P\" ]; then ${refuse("NOPANE")}; " +
+            (if (emptyInput) "elif D=\$($TMUX_CAPPED capture-pane -p -e -t \"\$P\" 2>/dev/null | $DRAFT_AWK); [ \"\$D\" != 0 ]; then " +
+                (if (checkOnly) "echo '$SERVER_TOKEN DRAFT'; " else "if [ \"\$D\" = 1 ]; then ${refuse("DRAFT")}; else ${refuse("NOBOX")}; fi; ") else "") +
             (if (checkOnly) "else echo '$SERVER_TOKEN IDLE'; ${onIdle?.let { "$it; " }.orEmpty()}fi; " else "else echo '$SERVER_TOKEN SENDING'; $send; fi; ") +
-            "else echo \"$SERVER_TOKEN \$W\"; fi"
+            "else ${if (asksForClaim(once)) "no \"\$W\"" else "echo \"$SERVER_TOKEN \$W\""}; fi" + (if (claimedFirst.isEmpty()) "" else "; fi")
     }
 
     /**
@@ -456,6 +482,135 @@ object ReplyGuard {
     """
 
     /**
+     * The part of [serverCommand] that types a free text. `§` stands for `$`. The event log alone proves nothing: Claude draws a dialog
+     * before its hook has written, and there a typed digit chose an option and any text with its Enter took the focused "1. Yes". Hence:
+     *
+     * - the text goes in as a bracketed paste, which answers no dialog of Claude's; `/`, `!` and `@` at its start work as when typed.
+     *   Buffer, look and paste are ONE tmux call and the buffer never outlives it;
+     * - the look ([guard]): the input box is on the screen, or, for a [question], the question. Five looks, one may fall into a redraw.
+     *   None = `NOBOX`, nothing typed;
+     * - Enter waits until the text is seen where it belongs (2 s): then the box has the keys, and a dialog that comes now is put aside
+     *   until the text is sent. It goes in one tmux call with the same look, while the newest event is still the same;
+     * - without the Enter it is `STALE_TYPED` only while the text is to be seen ([THERE_BOX], [THERE_ANSWER]). A Claude held up around the paste may
+     *   draw a question first, which swallows the text: then `SENDING` stays the last word, nobody may say that it stands there.
+     *
+     * "Seen" is also what a Claude that is held up needs: an Enter it reads together with the text becomes a part of it. Measured with
+     * 2.1.358 held for 0.15-1 s: no text stayed a draft, so a text said aloud has no pause of its own.
+     *
+     * A tmux call that gave no answer is never repeated. After the paste: with the buffer still there to be deleted it was not pasted and
+     * cannot be any more (`FAILED`); without it, and after the Enter, tmux may still carry it out: `SENDING` stays the last word.
+     *
+     * [once]: its claim is a directory, `mkdir` makes it for one of those who ask, right before the first call that may paste, never for a
+     * refusal before that. Who made it takes it back (`rmdir`) when it is certain that nothing was pasted; from then on it stays, also when the
+     * script is cut off. Who comes in between hears `CLAIMED`: too careful, never a second text. A refusal asks for the claim once more, after
+     * its own is given back, so one that is there is another device's. With `again` the claim may be somebody
+     * else's: an own directory inside keeps it from being taken back under this text.
+     *
+     * [timed]: `SENT` carries the server's ms right before Enter, so the app reads only a Stop after it as the answer.
+     */
+    private fun typed(text: String, question: Boolean, timed: Boolean, once: Once?): String {
+        if (text.isBlank()) return "echo '$SERVER_TOKEN FAILED'"
+        return TEXT.trimIndent()
+            .replace("@SPOT@", if (question) QUESTION_SPOT else BOX_SPOT)
+            .replace("@QUEUED@", if (question) "$SEEN[ \"§1\" -gt 1 ]" else "false")
+            .replace("@LOOK@", guard(question, enter = false)).replace("@LOOK_ENTER@", guard(question, enter = true))
+            .replace("@CLAIM@", if (once == null) "" else CLAIM.replace("@DIR@", claim(once)).replace("@OR_INSIDE@", if (once.again) CLAIM_INSIDE else ""))
+            .replace("@NO_CLAIM@", if (once == null) "" else "; CL=")
+            .replace("@TAKEN@", if (once == null) "" else "\n  C) if [ -d \"§CL\" ]; then @SAY@ CLAIMED; else @SAY@ NOCLAIM; fi;;")
+            .replace("@UNCLAIM@", if (once == null) "" else "rmdir \"§CL\" 2>/dev/null; ")
+            .replace("@REFUSE@", if (asksForClaim(once)) "no" else "echo $SERVER_TOKEN")
+            .replace("@THERE@", if (question) THERE_ANSWER else THERE_BOX)
+            .replace("@TIME@", if (timed) "T=§(date +%s%3N 2>/dev/null); " else "")
+            .replace("@SENT@", if (timed) "SENT \"§T\"" else "SENT")
+            .replace("@SAY@", "echo $SERVER_TOKEN")
+            .replace("@TURN@", TURN_START)
+            .replace("@STOP_BG@", STOP_BG_B64)
+            .replace('§', '$')
+            .replace("@TEXT@", sq(text)) // the last one: it may hold any of the above
+    }
+
+    private val TEXT = """
+        t() { $TMUX_CAPPED "§@" 2>/dev/null; }
+        # The rows the text goes into; empty when they are not on the screen
+        spot() { t capture-pane -p -t "§P" | LC_ALL=C awk '@SPOT@'; }
+        if @QUEUED@; then @REFUSE@ QUEUED
+        else
+          B=crr§§; A=0; n=0@NO_CLAIM@
+          while [ "§A" = 0 ] && [ §((n += 1)) -le 5 ]; do
+            [ §n = 1 ] || sleep 0.1
+            X=§(spot); [ -n "§X" ] || continue@CLAIM@
+            A=§(printf '%s' @TEXT@ | t load-buffer -b "§B" - \; if-shell -F -t "§P" '@LOOK@' "paste-buffer -p -r -d -b §B -t §P ; display-message -p 1" "delete-buffer -b §B ; display-message -p 0")
+          done
+          case "§A" in
+          0) @UNCLAIM@@REFUSE@ NOBOX;;@TAKEN@
+          1) n=0
+            while sleep 0.1; Y=§(spot); [ -z "§Y" ] || [ "§Y" = "§X" ]; do [ §((n += 1)) -lt 20 ] || break; done
+            A=0; [ §n -lt 20 ] && n=4 || n=9
+            while [ "§A" = 0 ] && [ §((n += 1)) -le 9 ]; do
+              rd; [ "§L" = "§L0" ] || break
+              @TIME@A=§(t if-shell -F -t "§P" '@LOOK_ENTER@' "send-keys -t §P Enter ; display-message -p 1" "display-message -p 0")
+              [ "§A" != 0 ] || sleep 0.1
+            done
+            # anything else = nobody knows whether it went, or where the text is: SENDING stays the last word
+            case "§A" in 1) @SAY@ @SENT@;; 0) Y=§(spot); if [ "§Y" != "§X" ] && @THERE@; then @SAY@ STALE_TYPED; fi;; esac;;
+          # a buffer that is still there was not pasted
+          *) if t delete-buffer -b "§B"; then @UNCLAIM@@REFUSE@ FAILED; fi;;
+          esac
+        fi
+    """
+
+    /** In [TEXT]: `§CL` = what this script made and may take back, empty until then. */
+    private const val CLAIM = "\n    if [ -z \"§CL\" ]; then CL=@DIR@; (umask 077; mkdir -p \"§{CL%/*}\") 2>/dev/null; mkdir \"§CL\" 2>/dev/null@OR_INSIDE@ || { A=C; break; }; fi"
+
+    private const val CLAIM_INSIDE = " || { CL=§CL/§§; mkdir -p \"§CL\" 2>/dev/null; }"
+
+    /** A message row of the input box, `!` in shell mode, or the upper rule of a box taller than the pane lets it be: its first row
+     *  is not shown, and in a narrow pane the name of the session stands right behind `more`. */
+    private const val BOX_ROW = "^((❯|!)\u00a0|─.* ↑ [0-9]+ more )"
+
+    /** The pointer on an option of any dialog. */
+    private const val POINTER_ROW = "^ +❯ *[0-9]+[.] "
+
+    /** awk: the last input box down to the rule under it. */
+    private const val BOX_SPOT = "/$BOX_ROW/ {on = 1; s = §0; next} on && /^─/ {on = 0; r = s \"|\"} on {s = s \"\\n\" §0} END {print on ? s : r}"
+
+    /** awk: from the pointer of a question on; only a question has it in the third column. */
+    private const val QUESTION_SPOT = "/^  ❯ / {on = 1; s = \"\"} on {s = s \"\\n\" §0} END {print s}"
+
+    /** Shell, in [TEXT]: the text stands in the box (`§Y` = what is seen of it now, already another one than before the paste). */
+    private const val THERE_BOX = "[ -n \"§Y\" ]"
+
+    /**
+     * The same for a question: its own answer has the focus, which the footer says (`enter to submit`, with check boxes `enter to confirm`; on an
+     * option it is `select`). A long answer in a low pane has pushed the pointer out: then ` ↑ 9 more lines` stands above the footer.
+     */
+    private const val THERE_ANSWER = "t capture-pane -p -t \"§P\" | LC_ALL=C awk '/^  ❯ |^ ↑ [0-9]+ more line/ {on = 1} on && /^  (.* )?enter to (submit|confirm)/ {r = 1} END {exit !r}'"
+
+    /**
+     * tmux's condition for a paste, and for its [enter]. The box: it stands on the screen and no dialog's pointer below it; one above it
+     * is text of the conversation. A [question]: its header, or the row that says the pane is too low for its top, and its pointer
+     * in the third column, which a pasted text moves to the own answer, never the first option; a new question opens on the first one.
+     */
+    private fun guard(question: Boolean, enter: Boolean): String {
+        fun row(r: String) = "#{C/r:$r}"
+        val header = "#{||:${row("^  Ask( ·|  )")},${row("^ ↑ [0-9]+ more line")}}"
+        val seen = when {
+            !question -> "#{&&:${row(BOX_ROW)},#{||:#{==:${row(POINTER_ROW)},0},#{e|<:${row(POINTER_ROW)},${row(BOX_ROW)}}}}"
+            !enter -> "#{&&:$header,${row("^  ❯ ")}}"
+            else -> "#{&&:$header,#{&&:${row("^  ❯ ")},#{==:${row("^  ❯ 1[.]")},0}}}"
+        }
+        return "#{&&:#{==:#{pane_in_mode},0},$seen}"
+    }
+
+    /**
+     * Shell, since the last finished turn (background agents ask after `stop bg` too): `§1` = the open asks, `§2` = the perm/ask events that
+     * say what the newest says.
+     */
+    private const val SEEN = "set -- §(tac \"§E\" 2>/dev/null | awk -v n=\"§N\" '§1==\"claude-remote-ev\" && §3==n " +
+        "{if (@TURN@) exit; e=§2; " +
+        "if (e==\"perm\" || e==\"ask\") {if (!c++) x=§6; if (§6==x) s++} else d=1; if (e==\"ask\" && !d) a++} END {print a+0, s+0}'); "
+
+    /**
      * Shell condition: may the dialog on the screen (`§R`) be another one than the newest event names? Tools of one turn ask at
      * once (two reads, a fetch and a question, two agents): their hooks fire together, in any order, before the first dialog is
      * answered, and an answered permission writes no event, so the log alone cannot tell this from dialogs in a row. The screen
@@ -466,17 +621,13 @@ object ReplyGuard {
      * [question] = the newest event is an `ask`.
      */
     private fun otherDialog(question: Boolean): String {
-        // since the last finished turn (background agents ask after `stop bg` too): §1 = the open asks, §2 = the perm/ask events that say what the newest says
-        val seen = "set -- §(tac \"§E\" 2>/dev/null | awk -v n=\"§N\" '§1==\"claude-remote-ev\" && §3==n " +
-            "{if (@TURN@) exit; e=§2; " +
-            "if (e==\"perm\" || e==\"ask\") {if (!c++) x=§6; if (§6==x) s++} else d=1; if (e==\"ask\" && !d) a++} END {print a+0, s+0}'); "
         val head = "H=§(printf '%s\\n' \"§R\" | head -n 1); "
         // the count takes 8 columns more than the header (`10 of 12`: two more); a header that wrapped does not end with `agent`; Chinese and
         // the like (from U+3000 on, and the emoji) take two columns
         val noRoom = "printf '%s\\n' \"§H\" | LC_ALL=C awk -v w=\"§WD\" '/ · from / {s = §0; z = gsub(/[\\343-\\355\\357-\\364]/, \"&\", s); gsub(/[\\200-\\277]/, \"\", s); f = s !~ / agent§/ || length(s) + z + 11 > w} END {exit !f}'"
         val other = if (question) "[ \"§1\" -gt 1 ] || ! printf '%s\\n' \"§H\" | grep -Eq '^  Ask( ·|  )'"
         else "printf '%s\\n' \"§H\" | grep -Eq '^  Ask( ·|  )| [0-9]+ of [0-9]+ *§' || { $noRoom && { [ \"§2\" -gt 1 ] || namesake; }; }"
-        return "{ $seen$head$other; }"
+        return "{ $SEEN$head$other; }"
     }
 
     /**
@@ -599,7 +750,7 @@ object ReplyGuard {
     }
 
     /**
-     * [serverResult] of an answer that went on stdin ([StdinScript]): without its end marker it is never a success. A stdin that did not
+     * [serverResult] of a command that went on stdin ([StdinScript]): without its end marker it is never a success. A stdin that did not
      * arrive whole ran nothing; anything else cut short may have sent the key, and is not tried again.
      */
     internal fun stdinResult(stdout: String): RefuseReason? = when (val done = StdinScript.parse(stdout)) {
@@ -623,11 +774,14 @@ object ReplyGuard {
             "SENDING" -> RefuseReason.MAYBE_SENT
             "STALE" -> RefuseReason.PROMPT_CHANGED
             "STALE_TYPED" -> RefuseReason.TYPED_NOT_SENT
+            "NOBOX" -> RefuseReason.NO_INPUT_BOX
             "QUEUED" -> RefuseReason.SEVERAL_DIALOGS
             // the event names too little to tell this dialog from another one
             "UNPROVEN" -> RefuseReason.NOT_VERIFIABLE
             "NOHOOKS" -> RefuseReason.NO_HOOKS
             "DRAFT" -> RefuseReason.DRAFT_IN_INPUT
+            // this message was typed before, from here or from another device
+            "CLAIMED" -> RefuseReason.ALREADY_ANSWERED
             else -> RefuseReason.NOT_VERIFIABLE
         }
     }

@@ -26,7 +26,7 @@ class CrpTermLinkTest {
     @BeforeTest fun fresh() = CrpProcessState.resetForTest()
     @AfterTest fun clean() = CrpProcessState.resetForTest()
 
-    private fun term(body: suspend TestScope.(CrpTermRig) -> Unit) = runTest { body(CrpTermRig(this).up()) }
+    private fun term(body: suspend TestScope.(CrpTermRig) -> Unit) = runTest { CrpTermRig(this).up().let { r -> body(r); r.run() } }
 
     // ---- the image ----
 
@@ -393,6 +393,19 @@ class CrpTermLinkTest {
         assertTrue(TermNotice.NotSent(1, "E_BUSY", false) in t.notices, "one paste at a time")
     }
 
+    /** crd ends the connection for a key or a click between two pieces: both wait for the last one, also when a piece has its answer. */
+    @Test fun aClickAndCtrlCWaitForTheEndOfAPaste() = term { r ->
+        val t = r.term().live()
+        r.conn.writeDelayMs = 100
+        t.link.text("\u001b[200~" + "p".repeat(40_000) + "\u001b[201~")
+        r.pass(150); t.ack(1, 1)
+        t.link.text("\u001b[<0;5;5M"); t.link.text("\u001b[<0;5;5m"); t.link.text("\u001b[<64;5;5M"); t.link.reply("\u001b[?6c".toByteArray()); t.link.text("\u0003"); t.link.text("k")
+        r.pass(2_000)
+        val got = r.take().filter { it.type == CrpType.TIN }
+        assertEquals("p p r p p p m k k", got.joinToString(" ") { it.str("k")!! })
+        assertEquals(listOf("\u0003", "k"), got.takeLast(2).map { it.blob!!.decodeToString() })
+    }
+
     @Test fun aRefusedPasteStopsAndCtrlCMayFollow() = term { r ->
         val t = r.term().live()
         r.conn.writeDelayMs = 100
@@ -437,7 +450,7 @@ class CrpTermLinkTest {
         t.link.text("\u0003")
         assertEquals(listOf("k:\u0003"), r.tins(), "Ctrl-C is exempt")
         r.pass(1_000)
-        assertTrue(TermNotice.Pause in t.notices)
+        assertTrue(TermNotice.NotSent(2, CrdTabs.PAUSE, false) in t.notices, "the c and the Enter: ${t.notices}")
         t.link.text("d")
         assertEquals(listOf("k:d"), r.tins())
     }
@@ -868,11 +881,11 @@ class CrpTermLinkTest {
     /** The Enter behind a refused key is told even when the next key goes in before its turn. */
     @Test fun aKeyDroppedBehindAHoleIsAlwaysTold() = term { r ->
         val t = r.term().live()
-        t.link.text("\u001b[99z"); t.link.text("\r")
+        t.link.text("\u001b[99z"); t.link.text("xy\r")
         r.pass(1_000)
         assertTrue(t.link.text("a"))
         r.pass(3_000)
-        assertTrue(TermNotice.Pause in t.notices, "${t.notices}")
+        assertTrue(TermNotice.NotSent(3, CrdTabs.PAUSE, false) in t.notices, "${t.notices}")
     }
 
     /** Refused meanwhile: the input stands, and only a new gen starts it without the button. */
@@ -921,6 +934,263 @@ class CrpTermLinkTest {
         val t = r.term(sid = "p").live()
         t.link.text("\u001b[200~half"); t.link.close(); r.run()
         assertEquals(1, t.notices.filterIsInstance<TermNotice.NotSent>().sumOf { it.count }, "an open paste too")
+    }
+
+    // ---- typed before the image ----
+
+    private val word = "abcdefghijklmnopqrst"
+    private fun CrpTermRig.Term.notSent() = notices.filterIsInstance<TermNotice.NotSent>().sumOf { it.count }
+    private fun CrpTermRig.Term.type(s: String, lost: () -> Unit = {}) = link.text(s, hold = true, lost = lost)
+
+    /** Back on a tab over a link that answers in [ms]: 7 keys a second from the first moment, the image comes meanwhile. */
+    private fun CrpTermRig.typedOn(t: CrpTermRig.Term, ms: Long, firstKeyBeforeTheKick: Boolean = false, lost: () -> Unit = {}): List<String> {
+        if (firstKeyBeforeTheKick) t.type(word.take(1), lost).also { pass(143) }
+        t.link.shown(true); t.attached()
+        var at = 0L
+        for ((i, c) in (if (firstKeyBeforeTheKick) word.drop(1) else word).withIndex()) {
+            if (at < ms && i * 143L >= ms) { pass(ms - at); t.out("box", painted = true); at = ms }
+            pass(i * 143L - at); at = i * 143L
+            t.type(c.toString(), lost)
+        }
+        pass(3_000)
+        return tins()
+    }
+
+    @Test fun typingOnRightAfterTheWayBackArrivesWhole() = term { r ->
+        for (ms in listOf(200L, 300L, 400L)) for (early in listOf(false, true)) {
+            val t = r.term(sid = "s$ms$early")
+            var lost = 0
+            val got = r.typedOn(t, ms, early) { lost++ }
+            assertEquals(word, got.joinToString("") { it.removePrefix("k:") }, "$ms $early")
+            assertEquals(emptyList(), t.notices, "$ms $early"); assertEquals(0, lost); assertEquals(1, t.sink.asks)
+            t.link.close(); r.take()
+        }
+        assertTrue(r.logs.any { "hold sent n=" in it }); assertTrue(r.logs.none { "ab" in it.substringAfter("hold") })
+    }
+
+    @Test fun aScreenWithoutTheBoxGetsNothingAndEveryKeyIsCounted() = term { r ->
+        for (ms in listOf(200L, 300L, 400L)) {
+            val t = r.term(sid = "s$ms").apply { sink.onAsk = { it(false) } }
+            var lost = 0
+            assertEquals(emptyList(), r.typedOn(t, ms) { lost++ })
+            assertEquals(20, t.notSent(), "$ms ${t.notices}"); assertEquals(20, lost)
+            t.type("x"); assertEquals(listOf("k:x"), r.tins(), "after a pause")
+            t.link.close(); r.take()
+        }
+        assertTrue(r.logs.any { "hold dropped why=screen n=" in it })
+    }
+
+    /** N4: a key pressed while the terminal is off the display is lost like any other, and 1 s of quiet counts from it. */
+    @Test fun aKeyOffTheDisplayStartsThePauseAnew() = term { r ->
+        val t = r.term().live()
+        assertTrue(t.link.text("a")); assertEquals(listOf("k:a"), r.tins()) // no answer yet: the gen stays under it
+        r.pass(100); t.link.shown(false); assertTrue(t.link.leaving)
+        r.pass(800); assertFalse(t.type("z"), "nothing waits while it is off")
+        t.link.shown(true); r.pass(150)
+        assertFalse(t.type("y"), "150 ms behind the lost z"); r.pass(990)
+        assertFalse(t.type("y")); r.pass(1_000)
+        assertTrue(t.type("x")); assertEquals(emptyList(), r.tins().filter { it != "k:x" })
+    }
+
+    /** Also the last key that waited, not only the first, is one the pause counts from. */
+    @Test fun theLastKeyThatWaitedStartsThePause() = term { r ->
+        val t = r.term(); t.link.shown(true); t.attached()
+        assertTrue(t.type("a")); r.pass(1_900); assertTrue(t.type("b")); r.pass(200)
+        t.out("box", painted = true); r.pass(400)
+        assertFalse(t.link.text("c"), "600 ms behind the b"); assertEquals(emptyList(), r.tins())
+    }
+
+    /** [sid] on the display, its image on the way, and "ab" waits for it. */
+    private fun CrpTermRig.waiting(sid: String, lost: () -> Unit = {}): CrpTermRig.Term {
+        val t = term(sid = sid)
+        t.link.shown(true); t.attached()
+        assertTrue(t.type("a", lost)); assertTrue(t.type("b", lost))
+        return t
+    }
+
+    @Test fun anyOtherKeyDropsWhatWaits() = term { r ->
+        val others = listOf("\r", "\n", "\t", "\u007f", "\u001b", "\u001b[A", "\u001b[200~p\u001b[201~", "\u001bx", "\u001b[99z", "c\r", "\u0085", "\u0000")
+        for ((i, k) in others.withIndex()) for (live in listOf(false, true)) {
+            val lost = ArrayList<String>()
+            val t = r.waiting("s$i$live") { lost += "ab" }
+            val answers = ArrayList<(Boolean) -> Unit>(); if (live) t.sink.onAsk = { answers += it }
+            if (live) t.out("box", painted = true)
+            t.type(k) { lost += k }
+            if (live) r.pass(60) // a lone Escape
+            if (live) answers.single()(true) else t.out("box", painted = true)
+            t.type("d"); r.pass(5_000) // three notices, one in 2 s
+            assertEquals(emptyList(), r.tins(), "$i $live")
+            assertEquals(if (k == "c\r") 5 else 4, t.notSent(), "$i $live ${t.notices}")
+            assertEquals(2, lost.count { it == "ab" }, "each once")
+            t.link.close(); r.take()
+        }
+    }
+
+    /**
+     * A digit picks an option in Claude's dialogs without an Enter, and one may be drawn right behind the image: a text with a digit never
+     * waits, wherever the digit is and whatever its script, and the rest of it does not go in either.
+     */
+    @Test fun aTextWithADigitNeverWaits() = term { r ->
+        val texts = listOf(listOf("1"), listOf("a", "b", "1"), listOf("1", "a"), listOf("a", "2", "b"), listOf("ab1"), listOf("0ab"), listOf("a", "b9c"),
+            "mam 2 body".map(Char::toString), listOf("\uff11"), listOf("a", "\u0663"), listOf("a", "\ud835\udfcf"))
+        for ((i, keys) in texts.withIndex()) for (live in listOf(false, true)) {
+            if (live && keys.first().any(Char::isDigit)) continue // over the image it is a live key like any other
+            val t = r.term(sid = "s$i$live"); var lost = 0
+            var answer: ((Boolean) -> Unit)? = null; t.sink.onAsk = { answer = it }
+            t.link.shown(true); t.attached()
+            for ((k, key) in keys.withIndex()) {
+                if (live && k == keys.size - 1) t.out("box", painted = true)
+                t.type(key) { lost++ }; r.pass(100)
+            }
+            if (!live) t.out("box", painted = true)
+            answer?.invoke(true); r.pass(4_000) // up to three lines, 2 s apart
+            assertEquals(emptyList(), r.tins(), "$keys $live")
+            assertEquals(keys.sumOf { it.codePointCount(0, it.length) }, t.notSent(), "$keys $live ${t.notices}"); assertEquals(keys.size, lost, "$keys $live")
+            t.type("c"); assertEquals(listOf("k:c"), r.tins(), "after a pause")
+            t.link.close(); r.take()
+        }
+        val t = r.waiting("s"); t.type("\u017e \u20ac?"); t.out("box", painted = true)
+        assertEquals(listOf("k:ab\u017e \u20ac?"), r.tins(), "the rest goes in one write")
+    }
+
+    /** What the app writes itself, or any key while a dialog is known, does not wait, and it does not overtake either. */
+    @Test fun inputThatMayNotWaitDropsWhatDoes() = term { r ->
+        for (live in listOf(false, true)) {
+            val t = r.waiting("s$live"); val answers = ArrayList<(Boolean) -> Unit>(); if (live) t.sink.onAsk = { answers += it }
+            if (live) t.out("box", painted = true)
+            assertFalse(t.link.text("/compact")); if (live) answers.single()(true) else t.out("box", painted = true)
+            r.pass(3_000)
+            assertEquals(emptyList(), r.tins()); assertEquals(10, t.notSent())
+        }
+        val t = r.term(sid = "x"); t.link.shown(true); t.attached()
+        assertFalse(t.link.text("a"), "not even alone")
+    }
+
+    @Test fun ctrlCGoesByItsOwnRuleAndTheMouseLeavesWhatWaits() = term { r ->
+        val t = r.term().live()
+        t.out("img", redraw = true); t.type("a"); t.type("\u0003")
+        assertEquals(listOf("k:\u0003"), r.tins())
+        t.out("box", painted = true); assertEquals(emptyList(), r.tins(), "what waited is gone at once")
+        r.pass(3_000); assertEquals(1, t.notSent())
+        val u = r.waiting("u")
+        var answer: (Boolean) -> Unit = {}; u.sink.onAsk = { answer = it }
+        u.type("\u001b[<0;3;4M"); u.type("\u001b[I"); u.out("box", painted = true); u.type("\u001b[<0;3;4m")
+        assertEquals(emptyList(), r.tins())
+        answer(true); assertEquals(listOf("k:ab"), r.tins())
+    }
+
+    @Test fun aKeyWhileTheScreenIsReadGoesBehindTheOthers() = term { r ->
+        val t = r.waiting("s"); var answer: (Boolean) -> Unit = {}; t.sink.onAsk = { answer = it }
+        t.out("box", painted = true)
+        assertEquals(TermPhase.LIVE, t.phase); assertTrue(t.type("c")); assertEquals(emptyList(), r.tins())
+        answer(true); t.type("d"); answer(false); answer(true)
+        assertEquals("abcd", r.tins().joinToString("") { it.removePrefix("k:") })
+        assertEquals(1, t.sink.asks); assertEquals(emptyList(), t.notices)
+    }
+
+    @Test fun anAnswerCountsOnlyForTheScreenItWasAskedOf() = term { r ->
+        val t = r.waiting("s"); val answers = ArrayList<(Boolean) -> Unit>(); t.sink.onAsk = { answers += it }
+        t.out("box", painted = true); t.out("a dialog")
+        assertEquals(1, answers.size, "one at a time")
+        answers[0](true); assertEquals(emptyList(), r.tins()); assertEquals(2, answers.size)
+        // not before the emulator has worked in all of it
+        t.sink.auto = false; t.out("more"); answers[1](true)
+        assertEquals(emptyList(), r.tins()); assertEquals(2, answers.size)
+        t.sink.waiting.removeFirst()(true); r.run(); assertEquals(3, answers.size)
+        answers[2](true); assertEquals(listOf("k:ab"), r.tins())
+        // of another gen, with the same offset
+        val u = r.waiting("u"); val old = ArrayList<(Boolean) -> Unit>(); u.sink.onAsk = { old += it }
+        u.out("box", painted = true); u.link.shown(false); u.link.shown(true); u.attached(); r.pass(1_000)
+        u.type("z"); u.out("dia", painted = true)
+        old[0](true); assertEquals(emptyList(), r.tins(), "the old answer")
+        assertEquals(2, old.size); old[1](false); assertEquals(emptyList(), r.tins())
+    }
+
+    @Test fun whatWaitsHasALimitInTimeAndSize() = term { r ->
+        for ((ms, goes) in listOf(1_999L to true, 2_000L to false)) for (early in listOf(false, true)) {
+            val t = r.term(sid = "s$ms$early"); t.sink.auto = false
+            if (!early) { t.link.shown(true); t.attached() }
+            t.type("a"); r.pass(1_500); t.type("b") // the first one counts
+            if (early) { t.link.shown(true); t.attached() }
+            t.out("box", painted = true); r.pass(ms - 1_500)
+            t.sink.waiting.removeFirst()(true)
+            assertEquals(if (goes) listOf("k:ab") else emptyList(), r.tins(), "$ms"); assertEquals(if (goes) 0 else 2, t.notSent())
+        }
+        for (mean in listOf<((Boolean) -> Unit) -> Unit>({}, { error("no screen") })) {
+            val t = r.waiting("m${mean.hashCode()}"); t.sink.onAsk = mean
+            t.out("box", painted = true); r.pass(2_100)
+            assertEquals(emptyList(), r.tins()); assertEquals(2, t.notSent())
+        }
+        val never = r.term(sid = "never"); never.type("a"); r.pass(2_000)
+        assertEquals(1, never.notSent(), "no SUB came at all")
+        for ((n, goes) in listOf(1_024 to true, 1_025 to false)) for (parts in listOf(1, 2)) {
+            val t = r.term(sid = "b$n$parts"); t.link.shown(true); t.attached()
+            if (parts == 2) t.type("x")
+            assertEquals(goes, t.type("x".repeat(n - parts + 1))); t.out("box", painted = true); r.pass(100)
+            assertEquals(if (goes) n else 0, r.tins().sumOf { it.length - 2 }); assertEquals(if (goes) 0 else n, t.notSent())
+        }
+    }
+
+    /** The daemon refuses a key by the time it was pressed, not by the time it went out. */
+    @Test fun aKeyThatWaitedKeepsItsTime() = term { r ->
+        val t = r.waiting("s"); val pressed = r.time
+        r.pass(700); t.out("box", painted = true)
+        assertEquals(r.now0 + pressed + CrpTermPty.EXP_MS, r.take().single { it.type == CrpType.TIN }.int("exp"))
+    }
+
+    @Test fun everyWayOffDropsWhatWaits() = term { r ->
+        val ways = listOf<(CrpTermRig.Term) -> Unit>(
+            { it.link.shown(false); it.link.shown(true) }, { it.link.close() }, { it.state("gone", "ended") }, { it.state("refused", "E_BUSY") },
+            { t -> t.sink.auto = false; t.out("box", painted = true); t.sink.waiting.removeFirst()(false) },
+            { r.flag.value = r.flags(term = false); r.run(); r.flag.value = r.flags(); r.run() }, { r.conn.eof(); r.run() },
+        )
+        for ((i, way) in ways.withIndex()) {
+            var lost = 0
+            val t = r.waiting("s$i") { lost++ }
+            r.take(); way(t); r.run()
+            if (i == 0 || i == 4) { t.attached(); t.sink.auto = true; t.out("box", painted = true) }
+            r.pass(1_500)
+            assertEquals(emptyList(), if (i < 6) r.tins() else emptyList(), "$i"); assertEquals(2, t.notSent(), "$i ${t.notices}"); assertEquals(2, lost, "$i")
+        }
+    }
+
+    /** The tab is left before the platform's kick, and the user is back within the 2 s. */
+    @Test fun leftBeforeTheSubWhatWaitedIsLost() = term { r ->
+        for ((i, off) in listOf<(CrpTermRig.Term) -> Unit>({ it.link.shown(false) }, { it.link.close() }).withIndex()) {
+            val t = r.term(sid = "s$i"); t.type("a"); off(t)
+            assertEquals(1, t.notSent()); if (i == 1) break
+            t.link.shown(true); t.attached(); t.out("box", painted = true)
+            assertEquals(emptyList(), r.tins()); t.type("b"); assertEquals(emptyList(), r.tins(), "behind a hole")
+        }
+        val t = r.term(sid = "c"); t.type("a"); r.conn.eof(); r.run()
+        assertEquals(1, t.notSent(), "the connection is lost")
+    }
+
+    @Test fun anotherImageLeavesWhatWaits() = term { r ->
+        val t = r.waiting("s"); t.out("x"); t.out("img", redraw = true); t.out("e", painted = true)
+        assertEquals(listOf("k:ab"), r.tins()); assertEquals(emptyList(), t.notices)
+    }
+
+    /** Back within the second of [CrpTermLink.LEAVE_MS]: the keys from before go first, and one of them refused stops the ones that wait. */
+    @Test fun keysFromBeforeTheLeaveGoFirst() = term { r ->
+        for (refused in listOf(false, true)) {
+            val t = r.term(sid = "s$refused").live()
+            t.type("1"); assertEquals(listOf("k:1"), r.tins())
+            t.link.shown(false); t.link.shown(true); assertTrue(t.type("b"))
+            if (refused) t.ack(1, 1, "refused", "E_BUSY") else t.ack(1, 1)
+            assertEquals(emptyList(), r.tins())
+            t.out("box", redraw = true, painted = true, renew = true); r.pass(2_100)
+            assertEquals(if (refused) emptyList() else listOf("k:b"), r.tins()); assertEquals(if (refused) 2 else 0, t.notSent(), "${t.notices}")
+        }
+    }
+
+    @Test fun nothingWaitsRightBehindALostKey() = term { r ->
+        val t = r.term(); t.link.shown(true); t.attached()
+        t.link.text("\r"); assertFalse(t.type("a")); r.pass(999); assertFalse(t.type("b")); r.pass(1_000); assertTrue(t.type("c"))
+        t.out("box", painted = true); assertEquals(listOf("k:c"), r.tins()); r.pass(3_000); assertEquals(3, t.notSent())
+        // nor in a shadow
+        val s = r.term(quiet = true, sid = "q"); s.link.shown(true); s.attached()
+        assertFalse(s.type("a")); assertEquals(TermPhase.DEAD, s.phase)
     }
 
     // ---- ends ----
@@ -1160,5 +1430,12 @@ class CrpTermLinkTest {
         t.sink.onOutput = { error("no emulator") }
         t.out("x")
         assertEquals("UNSUB SUB", r.types())
+    }
+
+    /** The link has ended and the tab has not worked that in yet: the key is lost, and told. */
+    @Test fun aKeyIntoALinkThatHasEndedIsTold() = term { r ->
+        val t = r.term().live(); t.state("gone", "ended"); r.run()
+        t.notices.clear(); assertFalse(t.link.text("a")); assertFalse(t.link.text("bc"))
+        assertEquals(3, t.notices.filterIsInstance<TermNotice.NotSent>().sumOf { it.count }, "${t.notices}")
     }
 }

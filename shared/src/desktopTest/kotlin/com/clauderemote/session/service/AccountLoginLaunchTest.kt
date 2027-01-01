@@ -65,7 +65,11 @@ class AccountLoginLaunchTest {
     /** The socket guard exits [rc] and says why on stderr, as the real one does. */
     private fun guard(rc: Int) = script(File(home, ".claude-remote/tmux-sockheal.sh"), "echo 'sockheal: split brain' >&2\nexit $rc")
 
-    private fun startLogin(newSessionRc: Int = 0): Boolean {
+    private fun startLogin(newSessionRc: Int = 0, slug: String = "work"): Boolean = withService(newSessionRc) { it.startLogin(server.id, slug) }
+
+    private val sent = CopyOnWriteArrayList<String>()
+
+    private fun <T> withService(newSessionRc: Int = 0, body: suspend (AccountService) -> T): T {
         val env = mapOf(
             "HOME" to home.absolutePath,
             "PATH" to bin.absolutePath + ":/usr/bin:/bin",
@@ -73,7 +77,7 @@ class AccountLoginLaunchTest {
             "FAKE_NEW_SESSION_RC" to newSessionRc.toString(),
         )
         val fake = FakeSession { _ ->
-            LocalExecChannel(env) { cmd -> if (cmd.contains("claude auth login")) cmd else "echo PROVISIONED" }
+            LocalExecChannel(env) { cmd -> sent += cmd; if (cmd.contains("claude auth login")) cmd else "echo PROVISIONED" }
         }
         val tabs = TabManager().also {
             it.addTab(ClaudeSession(id = "t1", server = server, folder = "/w", mode = ClaudeMode.NORMAL, model = ClaudeModel.DEFAULT,
@@ -81,7 +85,7 @@ class AccountLoginLaunchTest {
         }
         val reg = ConnectionRegistry(storage, tabs)
         reg.putSsh("t1", BudgetFixture.connectedManager(storage, fake))
-        return runBlocking { AccountService(reg, storage).startLogin(server.id, "work") }
+        return runBlocking { body(AccountService(reg, storage)) }
     }
 
     private fun tmuxCalls() = if (tmuxLog.exists()) tmuxLog.readLines() else emptyList()
@@ -105,6 +109,23 @@ class AccountLoginLaunchTest {
         guard(0)
         assertTrue(startLogin())
         assertTrue(logLines.any { it.contains("tmux claude-login-work launched") }, "$logLines")
+    }
+
+    /** It lives in ~/.claude: its login runs with no config dir of ours, and nothing is ever provisioned or removed for it. */
+    @Test fun theDefaultAccountSignsInWithoutADirOfOurs() {
+        guard(0)
+        assertTrue(startLogin(slug = "default"))
+        assertTrue(sent.single().let { "claude auth login" in it && "CLAUDE_CONFIG_DIR" !in it }, "$sent")
+        assertTrue(tmuxCalls().any { it.startsWith("tmux new-session -d") && "claude-login-default" in it }, "${tmuxCalls()}")
+        sent.clear()
+        withService { s ->
+            s.readLoginScreen(server.id, "default"); s.submitLoginCode(server.id, "default", "abc"); s.cancelLogin(server.id, "default")
+            assertEquals(3, sent.count { "claude-login-default" in it }, "$sent")
+            sent.clear()
+            assertFalse(s.provisionAccount(server.id, "default")); assertFalse(s.removeAccount(server.id, "default"))
+            assertFalse(s.startLogin(server.id, "../x"))
+        }
+        assertEquals(emptyList<String>(), sent.toList())
     }
 
     @Test fun aNewSessionThatFailsIsNotReportedAsLaunched() {

@@ -92,13 +92,13 @@ class VelinModelTest {
 
     @Test fun rowsCoverTabsAndOnlyTheRemotesNoTabShows() {
         val tabs = listOf(
-            tab("t1", "/home/u/kontexta", alias = "soniox", account = "kx"),
+            tab("t1", "/home/u/korvetta", alias = "soniox", account = "kx"),
             tab("t2", "/home/u/claude-remote/", status = SessionStatus.DISCONNECTED),
         )
         val remotes = listOf(
             RemoteSession(server, TmuxSession("claude-srv-t1", 1, false, "0")),
-            RemoteSession(server, TmuxSession("claude-srv-music-seeker-yolo--hudba", 1, false, "0", lastActivity = 1_000)),
-            RemoteSession(server, TmuxSession("claude-srv-music-seeker-yolo--hudba", 1, false, "0", lastActivity = 1_000)),
+            RemoteSession(server, TmuxSession("claude-srv-hudebni-atlas-yolo--hudba", 1, false, "0", lastActivity = 1_000)),
+            RemoteSession(server, TmuxSession("claude-srv-hudebni-atlas-yolo--hudba", 1, false, "0", lastActivity = 1_000)),
         )
         val rows = Velin.rowsOf(
             tabs, remotes, nowMs = 100_000,
@@ -110,7 +110,7 @@ class VelinModelTest {
         assertEquals(3, rows.size, "the tab's own tmux session and the duplicate listing are not repeated")
         val t1 = rows.first { it.key == "t1" }
         assertEquals(VelinState.QUESTION, t1.state)
-        assertEquals("kontexta", t1.projectKey)
+        assertEquals("korvetta", t1.projectKey)
         assertEquals("soniox", t1.title)
         assertEquals("kx", t1.accountKey)
         assertEquals(42L, t1.sinceMs)
@@ -300,6 +300,9 @@ class VelinModelTest {
         assertEquals(ApprovalMode.HOLD, Velin.approvalMode(item(null)), "no verdict is never a one-tap approval")
         assertEquals(ApprovalMode.NONE, Velin.approvalMode(item(PermRisk.classify("Bash: ls"), prompt = null)))
         assertEquals(ApprovalMode.NONE, Velin.approvalMode(item(null, kind = InboxKind.QUESTION, prompt = PromptFingerprint("q", PromptKind.QUESTION))))
+        // the server could never tell these dialogs by their event: no "Ano" that it would refuse
+        for (t in listOf("WebFetch: https://example.com", "mcp__mail__send", "Bash: " + "x".repeat(600)))
+            assertEquals(ApprovalMode.NO_ONLY, Velin.approvalMode(item(PermRisk.classify(t)).copy(text = t)), t)
         // what the model builds for a permission with no text at all
         val built = Velin.inboxItemFor(
             "s", "s", VelinState.APPROVAL, p, promptText = null, promptAtMs = null, hookNamed = true,

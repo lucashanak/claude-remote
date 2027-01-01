@@ -9,6 +9,7 @@ import com.clauderemote.session.service.crp.codec.CrpCodec
 import com.clauderemote.session.service.crp.codec.CrpType
 import com.clauderemote.session.service.crp.conn.CrpState
 import com.clauderemote.session.service.crp.layer.CrpAttach
+import com.clauderemote.session.service.crp.layer.CrpFirst
 import com.clauderemote.session.service.crp.layer.CrpLayer
 import com.clauderemote.session.service.crp.layer.CrpProcessState
 import com.clauderemote.session.service.crp.layer.TaggedExec
@@ -48,7 +49,7 @@ class CrpRoutingTest {
     private val logs = CopyOnWriteArrayList<String>()
 
     @BeforeTest fun setUp() { CommFlags.resetForTest(); CrpProcessState.resetForTest() }
-    @AfterTest fun tearDown() { CommFlags.resetForTest(); CrpProcessState.resetForTest() }
+    @AfterTest fun tearDown() { CommFlags.resetForTest(); CrpProcessState.resetForTest(); CrpFirst.layer = null }
 
     /** Stage A: records every command with its budget and answers [answer]. */
     private class StageA(var answer: String = "ok\n") : RemoteExec {
@@ -167,17 +168,19 @@ class CrpRoutingTest {
         assertEquals(before, w.a.calls.size, "the skipped tick did not run on Stage A")
     }
 
-    @Test fun aNegativeAnswerOverCrpIsConfirmedOnStageAAndAContradictionSwitchesTheTagOff() = runTest {
+    @Test fun aNegativeAnswerOverCrpIsConfirmedOnStageAAndASecondContradictionSwitchesTheTagOff() = runTest {
         val w = wired()
         w.reg.execRead(server, "has", totalMs = 3_000, tag = TaggedExec.HAS_SESSION, crpNegative = TaggedExec.NEGATIVE_NO)
         val c = upAfterFirstCall(w)
         w.a.answer = "YES\n"
-        val d = async { w.reg.execRead(server, "has", totalMs = 3_000, tag = TaggedExec.HAS_SESSION, crpNegative = TaggedExec.NEGATIVE_NO) }
-        runCurrent()
-        val rpc = c.expect(CrpType.RPC, 1_000)
-        ok(rpc.int("id")!!, "NO\n", c); runCurrent()
-        assertEquals("YES\n", d.await(), "Stage A's answer counts")
-        assertTrue(logs.any { it == "CRP $server parity tag=probe.has-session" }, "$logs")
+        for (n in 1..2) {
+            val d = async { w.reg.execRead(server, "has", totalMs = 3_000, tag = TaggedExec.HAS_SESSION, crpNegative = TaggedExec.NEGATIVE_NO) }
+            runCurrent()
+            val rpc = c.expect(CrpType.RPC, 1_000)
+            ok(rpc.int("id")!!, "NO\n", c); runCurrent()
+            assertEquals("YES\n", d.await(), "Stage A's answer counts")
+            assertEquals(n == 2, logs.any { it == "CRP $server parity tag=probe.has-session" }, "$logs")
+        }
         // from now on the tag rides Stage A on this server
         val n = w.a.calls.size
         assertEquals("YES\n", w.reg.execRead(server, "has", totalMs = 3_000, tag = TaggedExec.HAS_SESSION, crpNegative = TaggedExec.NEGATIVE_NO))

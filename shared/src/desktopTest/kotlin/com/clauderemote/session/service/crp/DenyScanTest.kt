@@ -2,13 +2,25 @@ package com.clauderemote.session.service.crp
 
 import com.clauderemote.model.ClaudeMode
 import com.clauderemote.model.ClaudeModel
+import com.clauderemote.model.RemoteDirScan
+import com.clauderemote.connection.TmuxManager
 import com.clauderemote.session.ClaudeConfig
+import com.clauderemote.session.ClaudeHistoryScanner
+import com.clauderemote.session.ClaudeMdFile
+import com.clauderemote.session.CommandFetcher
+import com.clauderemote.session.RecentlyClosed
+import com.clauderemote.session.service.AccountService
 import com.clauderemote.session.service.BootstrapScript
 import com.clauderemote.session.service.ManifestCommands
+import com.clauderemote.session.service.RemoteOpsService
 import com.clauderemote.session.service.StdinScript
 import com.clauderemote.session.service.TmuxProbes
+import com.clauderemote.session.service.crp.layer.TaggedExec
+import com.clauderemote.session.service.crp.rpc.CmdTemplates
+import com.clauderemote.session.service.crp.rpc.CrpPrescan
 import com.clauderemote.session.service.crp.rpc.DenyScan
 import com.clauderemote.util.LogShipper
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -82,7 +94,7 @@ class DenyScanTest {
         "claude-server-x\" y", "claude-server-a\\;b",
     )
     private val folders = listOf(
-        "~/claude-remote", "/home/lucas/my proj", "~/it's", "~/a;b", "~/x\$(id)", "~/Ünï", "~/a`id`", "~/q\"x",
+        "~/claude-remote", "/home/user/my proj", "~/it's", "~/a;b", "~/x\$(id)", "~/Ünï", "~/a`id`", "~/q\"x",
     )
 
     // B2a C5 (RT-03): the builders are callable now — the test scans exactly what the tagged sites send
@@ -153,6 +165,135 @@ class DenyScanTest {
         assertEquals("text:split-window", row("probe.transcript", transcriptProbeCmd("~/split-window", "u")))
         assertEquals("text:kill -", row("probe.transcript", transcriptProbeCmd("~/kill -9", "u")))
         assertEquals("tmux-verb:new", row("probe.transcript", transcriptProbeCmd("~/x;tmux new", "u")))
+    }
+
+    // ---- rpc.cmd (batch B7, vectors 65-67) ----
+
+    private fun check(tag: String, cmd: String, stdin: Int = 0) =
+        CrpPrescan.check(tag, cmd, "exec", buildJsonObject { }, ByteArray(stdin), 1 shl 20)
+
+    @Test
+    fun rulesAndTemplatesAreTheOnesOfTheVectors() {
+        val rules = CrpGolden.expect(CrpGolden.byNumber("65"))["rules"]!!.jsonObject
+        assertEquals(DenyScan.RPC_TAGS, rules.keys)
+        assertEquals(TaggedExec.CMD, CrpPrescan.RULES.filterValues { it.feature }.keys)
+        assertEquals(TaggedExec.WRITES.keys, CrpPrescan.RULES.filterValues { it.template }.keys)
+        assertEquals(TaggedExec.ALL + "flags", CrpPrescan.RULES.filterValues { !it.feature }.keys)
+        for ((tag, r) in rules) {
+            fun f(name: String) = r.jsonObject[name]!!.jsonPrimitive.content
+            val mine = CrpPrescan.RULES.getValue(tag)
+            assertEquals(
+                listOf(f("stdin"), f("stdout"), f("template"), f("exp"), f("feature")),
+                listOf(mine.stdin, mine.stdout, mine.template, mine.exp, mine.feature).map { it.toString() }, tag,
+            )
+        }
+        val texts = CrpGolden.expect(CrpGolden.byNumber("66"))["templates"]!!.jsonObject
+        assertEquals(texts.mapValues { (_, v) -> v.jsonArray.map { it.jsonPrimitive.content } }, CmdTemplates.ALL)
+    }
+
+    @Test
+    fun vectors66And67EveryCaseGetsItsRule() {
+        assertTrue(cases("66").size > 50 && cases("67").size > 50)
+        for (c in cases("66") + cases("67")) {
+            val stdin = c["stdin"]?.jsonPrimitive?.content?.toInt() ?: 0
+            val tag = c["tag"]!!.jsonPrimitive.content
+            val rule = CrpPrescan.RULES.getValue(tag)
+            val want = when {
+                stdin > CrpPrescan.MAX_STDIN -> "size" // checked before the rules of a tag
+                CrpGolden.str(c["rule"]) == "stdin" && rule.stdin > 0 -> "stdin-size"
+                else -> CrpGolden.str(c["rule"])
+            }
+            assertEquals(want, check(tag, c["cmd"]!!.jsonPrimitive.content, stdin), "$c")
+        }
+    }
+
+    /** Vector 66 has one changed byte per template; this is every byte of every text outside the holes. */
+    @Test
+    fun everyByteOfATemplateCounts() {
+        val fill = mapOf("Q1" to "'ab'", "Q2" to "'cd'", "P" to "~/'x/CLAUDE.md'", "H1" to "a1".repeat(32), "H0" to "0f".repeat(32), "L" to "a.log")
+        val hole = Regex("\\{\\{([A-Z][0-9]?)\\}\\}")
+        for ((tag, texts) in CmdTemplates.ALL) for (text in texts) {
+            fun render(t: String) = hole.replace(t) { fill.getValue(it.groupValues[1]) }
+            assertTrue(CmdTemplates.matches(tag, render(text)), tag)
+            val holes = hole.findAll(text).flatMap { it.range }.toSet()
+            for (i in text.indices.filter { it !in holes }) {
+                val other = if (text[i] == 'q') "z" else "q"
+                assertTrue(!CmdTemplates.matches(tag, render(text.replaceRange(i, i + 1, other))), "$tag, byte $i")
+            }
+        }
+    }
+
+    /** `SessionStatusPoller.buildCmd` is a local function: its text is put together from the source here. */
+    private fun omcStatusCmd(cwd: String, uuid: String): String {
+        val body = src("session/status/SessionStatusPoller.kt").substringAfter("fun buildCmd(").substringBefore("\n        }\n")
+        return Regex("append\\((?:\"((?:[^\"\\\\]|\\\\.)*)\"|(safeCwd|safeUuid))\\)").findAll(body).joinToString("") { m ->
+            when (m.groupValues[2]) {
+                "safeCwd" -> cwd.replace("'", "'\\''")
+                "safeUuid" -> uuid.replace("'", "'\\''")
+                else -> m.groupValues[1].replace(Regex("\\\\(.)"), "$1")
+            }
+        }
+    }
+
+    private fun reads(name: String, folder: String, uuid: String = "0f8e2c1a-1111-4222-8333-944455556666"): Map<String, Pair<String, String>> = mapOf(
+        "ManifestCommands.serverSnapshot" to (TaggedExec.MANIFEST_READ to ManifestCommands.serverSnapshot()),
+        "ManifestCommands.closeState" to (TaggedExec.CLOSE_STATE to ManifestCommands.closeState(name)),
+        "ManifestCommands.readClosed" to (TaggedExec.CLOSED_LIST to ManifestCommands.readClosed(RecentlyClosed.READ_LIMIT)),
+        "TmuxManager.listSessionsCommand" to (TaggedExec.SESS_LIST to TmuxManager.listSessionsCommand()),
+        "TmuxManager.freshNameListingCommand" to (TaggedExec.SESS_LIST to TmuxManager.freshNameListingCommand()),
+        "RemoteOpsService.paneCwdCmd" to (TaggedExec.PANE_PROBE to RemoteOpsService.paneCwdCmd(name)),
+        "ClaudeConfig.paneFolderProbe" to (TaggedExec.PANE_PROBE to ClaudeConfig.paneFolderProbe(name, folder.substringAfterLast('/'))),
+        "AccountService.sessionAccountCmd" to (TaggedExec.PANE_PROBE to AccountService.sessionAccountCmd(name)),
+        "RemoteDirScan.command" to (TaggedExec.DIR_LIST to RemoteDirScan.command(if (folder == "~/claude-remote") "~" else folder)),
+        "RemoteDirScan.fallbackCommand" to (TaggedExec.DIR_LIST to RemoteDirScan.fallbackCommand(if (folder == "~/claude-remote") "~" else folder)),
+        "CommandFetcher.SCAN_SCRIPT" to (TaggedExec.CMDS_LIST to CommandFetcher.SCAN_SCRIPT),
+        "ClaudeHistoryScanner.buildCommand" to (TaggedExec.HISTORY_LIST to ClaudeHistoryScanner.buildCommand()),
+        "AccountService.LIST_ACCOUNTS_QUICK_CMD" to (TaggedExec.ACCOUNTS_LIST to AccountService.LIST_ACCOUNTS_QUICK_CMD),
+        "SessionStatusPoller.buildCmd" to (TaggedExec.OMC_STATUS to omcStatusCmd(folder, uuid)),
+        "RemoteOpsService.readClaudeMdCmd" to (TaggedExec.CLAUDEMD_READ to RemoteOpsService.readClaudeMdCmd("$folder/CLAUDE.md")),
+    )
+
+    @Test
+    fun vector65HoldsTheReadsAsTheBuildersRenderThem() {
+        val golden = CrpGolden.expect(CrpGolden.byNumber("65"))["builders"]!!.jsonArray.map { it.jsonObject }
+        val mine = reads("claude-server-kasa", "~/claude-remote")
+        assertEquals(mine.keys, golden.map { CrpGolden.str(it["site"])!! }.toSet())
+        assertEquals(TaggedExec.CMD - TaggedExec.WRITES.keys, mine.values.map { it.first }.toSet())
+        for (g in golden) assertEquals(CrpGolden.str(g["tag"]) to CrpGolden.str(g["cmd"]), mine[CrpGolden.str(g["site"])] as Pair<String?, String?>?)
+    }
+
+    /** Every read with every name and folder; its size is the header's (32 KiB). */
+    @Test
+    fun readsWithHostileNamesAndFoldersAreAllowed() {
+        for (n in names) for (f in folders) for ((site, r) in reads(n, f)) assertNull(check(r.first, r.second), "$site $n $f")
+        assertNull(check(TaggedExec.CLAUDEMD_READ, RemoteOpsService.readClaudeMdCmd(ClaudeMdFile.GLOBAL_PATH)))
+        // data that spell a denied text are refused before sending: Stage A
+        assertEquals("text:split-window", check(TaggedExec.CLOSE_STATE, ManifestCommands.closeState("claude-server-split-window")))
+        assertEquals("tmux-verb:new", check(TaggedExec.PANE_PROBE, RemoteOpsService.paneCwdCmd("claude-server-a;tmux new -d")))
+    }
+
+    @Test
+    fun writesWithHostileNamesAndPathsMatchTheirTemplate() {
+        val a = "a1".repeat(32)
+        val b = "0f".repeat(32)
+        for (n in names) {
+            assertNull(check(TaggedExec.FAV_WRITE, ManifestCommands.favoriteWrite(n, add = true)), "add $n")
+            assertNull(check(TaggedExec.FAV_WRITE, ManifestCommands.favoriteWrite(n, add = false)), "remove $n")
+            assertNull(check(TaggedExec.FAV_MOVE, ManifestCommands.favoriteMove(n, "claude-server-b")), "move from $n")
+            assertNull(check(TaggedExec.FAV_MOVE, ManifestCommands.favoriteMove("claude-server-b", n)), "move to $n")
+        }
+        for (p in folders.map { "$it/CLAUDE.md" } + ClaudeMdFile.GLOBAL_PATH + "~/CLAUDE.md") {
+            for (old in listOf(a, b, null)) assertNull(check(TaggedExec.CLAUDEMD_SAVE, RemoteOpsService.saveFileCmd(p, old, b), 32 * 1024), "$p $old")
+        }
+        for (id in listOf("android-0123456789abcdef", "desktop-d14d0402")) {
+            assertNull(check(TaggedExec.LOGSHIP, LogShipper.remoteAppendCommand(id), 16 * 1024), id)
+        }
+        // what stays with Stage A
+        assertEquals("template", check(TaggedExec.CLAUDEMD_SAVE, RemoteOpsService.saveFileCmd("~/a\nb/CLAUDE.md", a, b)))
+        assertEquals("template", check(TaggedExec.CLAUDEMD_SAVE, RemoteOpsService.saveFileCmd("~/x/notes.md", a, b)))
+        assertEquals("tmux-verb:new", check(TaggedExec.CLAUDEMD_SAVE, RemoteOpsService.saveFileCmd("~/x;tmux new -d/CLAUDE.md", a, b)))
+        assertEquals("text:kill -", check(TaggedExec.FAV_WRITE, ManifestCommands.favoriteWrite("claude-server-kill -9", add = true)))
+        assertEquals("stdin-size", check(TaggedExec.CLAUDEMD_SAVE, RemoteOpsService.saveFileCmd("~/x/CLAUDE.md", a, b), 32 * 1024 + 1))
     }
 
     /** KK-04 (a): the session-mutating builders and the StdinScript launcher are refused (they stay Stage A anyway). */

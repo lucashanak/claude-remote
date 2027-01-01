@@ -1,5 +1,6 @@
 package com.clauderemote.session.service.crp.term
 
+import com.clauderemote.session.service.crp.codec.CrpSee
 import com.clauderemote.session.service.crp.codec.CrpTermPty
 import com.clauderemote.session.service.term.CrdTermLink
 import com.clauderemote.session.service.term.TermKind
@@ -11,6 +12,32 @@ import java.nio.charset.CharacterCodingException
 internal class CrpTermRun(val kind: TermKind, val blob: ByteArray, val keys: Int, val at: Long, val code: String? = null) {
     val ctrlC: Boolean get() = isCtrlC(kind, blob)
 
+    /** Whole characters of text, nothing that could be a command to a dialog or a shell: no control character, no DEL, no Alt. */
+    val printable: Boolean get() = kind == TermKind.KEYS && code == null && blob.isNotEmpty() && blob.decodeToString().none { it < ' ' || it in '\u007f'..'\u009f' }
+
+    /**
+     * What may say yes to a dialog of Claude: a digit 1 to 9 (Claude takes one of full width, `\uff11`, for the same), an Enter, and of the
+     * escape sequences [CONFIRM]. A digit inside of any other one (Page Down is `ESC[6~`) is no answer. Every key the app sends was tried on
+     * every kind of dialog, see "What answers a dialog" in docs/crd.md.
+     */
+    val answers: Boolean get() = when (kind) {
+        TermKind.KEYS -> blob.decodeToString().let { keys -> CONFIRM.any { it in keys } || SEQUENCE.replace(keys, "").any { it in '1'..'9' || it in '\uff11'..'\uff19' || it == '\r' } }
+        TermKind.PASTE -> blob.any { it in '1'.code..'9'.code || it == CR }
+        else -> false
+    }
+
+    /** One Enter: it takes the option the pointer is on, whichever that is. */
+    val enter: Boolean get() = kind == TermKind.KEYS && blob.decodeToString().let { it == ENTER || it == CTRL_ENTER }
+
+    /** In an option with the user's own words it only adds to them or edits them: it neither submits nor leaves them. */
+    val words: Boolean get() = if (kind == TermKind.PASTE) CR !in blob else printable || (kind == TermKind.KEYS && EDIT.matches(blob.decodeToString()))
+
+    /** What the user saw when he typed it, `TIN.see`; null = nothing is said of it. */
+    var see: CrpSee? = null
+
+    /** An answer to a dialog of which the display shows only the lower part. */
+    val answersPart: Boolean get() = answers && see?.partly == true
+
     /** Ends with a lone Escape: whatever came behind it in one frame would make Alt of it. */
     var escape = false
 
@@ -20,6 +47,13 @@ internal class CrpTermRun(val kind: TermKind, val blob: ByteArray, val keys: Int
     override fun toString() = "$kind ${blob.size} B"
 
     companion object {
+        private const val CR: Byte = 13
+        private const val ENTER = "\r"
+        private const val CTRL_ENTER = "\u001b[13;5u" // tmux makes an Enter of it
+        private val CONFIRM = listOf("\u001b[Z", CTRL_ENTER) // Shift+Tab: "Yes, and switch to accept edits", in a plan "approve"
+        private val SEQUENCE = Regex("\u001b(?:\\[[0-9;]*[A-Za-z~]|O[A-Za-z])")
+        private val EDIT = Regex("(?:[\b\n\u007f]|\u001b(?:\r|\\[(?:1;[2-7])?[CDFH]|O[CDFH]|\\[[134](?:;[25])?~))+")
+
         fun isCtrlC(kind: TermKind, blob: ByteArray) = kind == TermKind.KEYS && blob.size == 1 && blob[0] == 3.toByte()
     }
 }
@@ -47,15 +81,19 @@ internal class CrpTermKeys(private val known: Regex? = KNOWN) {
             "\u001b{1,2}(?:\\[(?:(?:1;[23567])?[ABCDHF]|(?:[2356]|15|24)(?:;[25])?~|(?:1|4|17|18|19|20|21|23)~|Z|13;5u|9;5u|97;[57]u)|O[ABCDHFPQRS])",
         )
         private const val UTF8 = "E_IN_UTF8"
+        private val HOVER = Regex("^\u001b\\[<(3|35);")
         private val MOUSE = Regex("\u001b\\[<([0-9]+);[0-9]+;[0-9]+[Mm]")
 
         /**
          * [seq] is one report of the mouse moving with no button down: 35, and from JediTerm 3.64 a 3, for it leaves out the 32 of a move
          * (Shift, Alt and Ctrl are 4, 8 and 16 more). A button let go is another one, it ends with `m`. The emulator gives each in a call of
-         * its own. No key is lost with it, and crd 0.4.0 refuses it.
+         * its own. No key is lost with it.
          */
         fun hovers(seq: String) = seq.endsWith("M") && MOUSE.matchEntire(seq)?.groupValues?.get(1)?.toIntOrNull()?.let { it and 0xc3 == 3 } == true
     }
+
+    /** The last move of the mouse with no button and no modifier down, for a daemon that takes one ([CrpTermPty.SEE]). */
+    var hover: ByteArray? = null
 
     private var held = ByteArray(0)
     private var paste: ByteArrayOutputStream? = null
@@ -198,7 +236,7 @@ internal class CrpTermKeys(private val known: Regex? = KNOWN) {
             seq == "\u001b[200~" -> { flush(); paste = ByteArrayOutputStream(); pasteTooBig = false; tail = ByteArray(0) }
             seq == "\u001b[201~" || seq == "\u001b[I" || seq == "\u001b[O" -> Unit // a stray end; the focus
             seq == "\u001b[M" -> return if (b.size - end < 3) hold(b, i) else end + 3 // the old mouse: the daemon takes SGR only
-            hovers(seq) -> Unit
+            hovers(seq) -> if (HOVER.containsMatchIn(seq)) hover = b.copyOfRange(i, end)
             MOUSE.matches(seq) -> add(TermKind.MOUSE, b, i, end)
             // tmux would turn it into a bare Enter and send a half-written message (spike K)
             // Shift+Enter in this form is not in [KNOWN]: tmux would make a bare Enter of it and send a half-written message (spike K)

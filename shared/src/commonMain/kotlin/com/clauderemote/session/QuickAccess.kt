@@ -4,8 +4,11 @@ import com.clauderemote.model.ClaudeSession
 import com.clauderemote.model.RemoteSession
 import com.clauderemote.model.SessionStatus
 
-/** Where a one-tap "quick access" goes: Jarvis' tab, the Velín, or the Velín's Jarvis tab (his merged notification). */
-enum class QuickTarget { JARVIS, VELIN, JARVIS_NEWS, JARVIS_TALK }
+/**
+ * Where a one-tap "quick access" goes: Jarvis' tab, the Velín, or the Velín's Jarvis tab (his merged notification).
+ * [listens] = it opens the microphone, so an intent needs the token of [QuickAccess.authorize].
+ */
+enum class QuickTarget(val listens: Boolean = false) { JARVIS, VELIN, JARVIS_NEWS, JARVIS_TALK(listens = true), DICTATE(listens = true), WRITE, ASK(listens = true), TASKS }
 
 /** What a tap on Jarvis does, given what this device knows ([QuickAccess.route]). */
 sealed interface JarvisRoute {
@@ -39,6 +42,20 @@ object QuickAccess {
     /** Jarvis' conversation mode (F5a): opens his tab and starts talking. */
     const val ACTION_JARVIS_TALK = "com.clauderemote.action.JARVIS_TALK"
 
+    /** The static shortcuts and the widget's buttons; taken only through the trampoline's token when they listen. */
+    const val ACTION_DICTATE = "com.clauderemote.action.DICTATE"
+    const val ACTION_WRITE = "com.clauderemote.action.WRITE"
+    const val ACTION_ASK = "com.clauderemote.action.ASK"
+    const val ACTION_TASKS = "com.clauderemote.action.TASKS"
+
+    fun actionOf(target: QuickTarget): String? = when (target) {
+        QuickTarget.DICTATE -> ACTION_DICTATE
+        QuickTarget.WRITE -> ACTION_WRITE
+        QuickTarget.ASK -> ACTION_ASK
+        QuickTarget.TASKS -> ACTION_TASKS
+        else -> null
+    }
+
     /** The extra form of the same request ("jarvis" / "velin"), for intents that keep the MAIN action. */
     const val EXTRA_TARGET = "quick_access"
 
@@ -48,31 +65,32 @@ object QuickAccess {
         else -> target.name.lowercase()
     }
 
-    /** The in-process token that lets an intent start the conversation mode ([authorize]). */
+    /** The in-process token that lets an intent open the microphone ([authorize]). */
     const val EXTRA_TALK_TOKEN = "quick_access_talk"
 
     private val talkLock = Any()
-    private var talkToken: String? = null
+    private var talkToken: Pair<QuickTarget, String>? = null
 
     /**
-     * A one-time token for an intent this process builds itself (QuickAccessActivity, which is not exported). Only one
-     * is live: a newer one replaces it.
+     * A one-time token for an intent this process builds itself (QuickAccessActivity, which is not exported, and the
+     * tile "Diktovat"), good for [target] only. Only one is live: a newer one replaces it.
      */
-    fun issueTalkToken(): String = java.util.UUID.randomUUID().toString().also { synchronized(talkLock) { talkToken = it } }
+    fun issueTalkToken(target: QuickTarget = QuickTarget.JARVIS_TALK): String =
+        java.util.UUID.randomUUID().toString().also { synchronized(talkLock) { talkToken = target to it } }
 
     /**
      * MainActivity is exported, so anyone can send it `jarvis-talk`; opening the microphone (and then sending what it
      * hears to Jarvis, who acts on a spoken "ano") must take a token only this process could have issued. Without it
-     * the request is downgraded to opening Jarvis. The token is used up either way.
+     * the conversation is downgraded to opening Jarvis, and a dictation to nothing (null). The token is used up either way.
      */
-    fun authorize(target: QuickTarget, token: String?): QuickTarget {
-        if (target != QuickTarget.JARVIS_TALK) return target
+    fun authorize(target: QuickTarget, token: String?): QuickTarget? {
+        if (!target.listens) return target
         val ok = synchronized(talkLock) {
             val live = talkToken
             talkToken = null
-            live != null && token != null && live == token
+            live != null && token != null && live == target to token
         }
-        return if (ok) QuickTarget.JARVIS_TALK else QuickTarget.JARVIS
+        return if (ok) target else QuickTarget.JARVIS.takeIf { target == QuickTarget.JARVIS_TALK }
     }
 
     /** The target an intent asks for, or null when it is not a quick-access intent. The action wins over the extra. */
@@ -80,11 +98,19 @@ object QuickAccess {
         ACTION_JARVIS -> QuickTarget.JARVIS
         ACTION_VELIN -> QuickTarget.VELIN
         ACTION_JARVIS_TALK -> QuickTarget.JARVIS_TALK
+        ACTION_DICTATE -> QuickTarget.DICTATE
+        ACTION_WRITE -> QuickTarget.WRITE
+        ACTION_ASK -> QuickTarget.ASK
+        ACTION_TASKS -> QuickTarget.TASKS
         else -> when (extra?.trim()?.lowercase()) {
             "jarvis" -> QuickTarget.JARVIS
             "velin", "velín" -> QuickTarget.VELIN
             "jarvis-news" -> QuickTarget.JARVIS_NEWS
             "jarvis-talk" -> QuickTarget.JARVIS_TALK
+            "dictate" -> QuickTarget.DICTATE
+            "write" -> QuickTarget.WRITE
+            "ask" -> QuickTarget.ASK
+            "tasks" -> QuickTarget.TASKS
             else -> null
         }
     }

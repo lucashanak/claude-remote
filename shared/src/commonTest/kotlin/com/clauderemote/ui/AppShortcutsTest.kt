@@ -103,6 +103,9 @@ class AppShortcutsTest {
         assertEquals(AppShortcut.JARVIS, hit(Key.J, ctrl = true, shift = true))
         assertEquals(AppShortcut.VELIN, hit(Key.D, ctrl = true, shift = true))
         assertEquals(AppShortcut.JARVIS_TALK, hit(Key.P, ctrl = true, shift = true))
+        assertEquals(AppShortcut.DICTATE, hit(Key.S, ctrl = true, shift = true))
+        assertNull(hit(Key.S, ctrl = true), "Ctrl+S is the terminal's stop")
+        assertNull(hit(Key.S, meta = true))
         assertEquals(null, hit(Key.U, ctrl = true, shift = true), "Ctrl+Shift+U is the Linux IME's Unicode entry")
         // Ctrl+J is a newline in Claude's prompt, Ctrl+D is EOF: both stay the terminal's
         assertNull(hit(Key.J, ctrl = true))
@@ -117,5 +120,10 @@ class AppShortcutsTest {
         AppShortcut.entries.forEach {
             assertTrue(it.keys.isNotBlank() && it.label.isNotBlank(), "${it.name} has no help text")
         }
+    }
+
+    @Test
+    fun noTwoShortcutsShareTheirKeys() {
+        assertEquals(AppShortcut.entries.size, AppShortcut.entries.map { it.keys }.toSet().size)
     }
 }

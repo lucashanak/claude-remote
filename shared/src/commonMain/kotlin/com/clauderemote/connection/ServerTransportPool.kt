@@ -11,11 +11,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -143,6 +147,8 @@ class ServerTransportPool(
     private val execWired: (SshServer) -> Boolean = { false },
     /** Runs at the start of every handshake (before the TCP connect). A seam for tests: a controlled handshake latency. */
     private val beforeHandshake: suspend () -> Unit = {},
+    /** The server entry this pool belongs to; null = one of its own (tests). */
+    private val serverId: String? = null,
 ) {
 
     private class Transport(
@@ -157,6 +163,10 @@ class ServerTransportPool(
     ) {
         /** Holders of a channel (shell tabs) or of the exec role (the manager) on this transport. */
         val lessees = mutableSetOf<Any>()
+        /** Of [lessees], the closed tabs whose channel's CLOSE still waits behind a write stuck in the socket (see [abandon]). Under the mutex. */
+        val leaving = java.util.concurrent.ConcurrentHashMap<Any, Job>()
+        /** Closes of released tabs that sshd has not confirmed yet ([release]). */
+        val closing = java.util.concurrent.CopyOnWriteArrayList<Job>()
         /** Channels of a long stream parked here while the exec transport is down (see [reserveChannel]); they count against the cap. Under the mutex. */
         var extraChannels = 0
         /** Slots promised to waiters of the handshake that created it, not yet claimed. Under the mutex. */
@@ -528,7 +538,7 @@ class ServerTransportPool(
         prune()
         val existing = transports.firstOrNull {
             it.usable && it.host == server.host && it.port == server.port &&
-                it.viaProxy == server.useCloudflareProxy && it.role == TransportRole.SHELL && !it.full &&
+                it.viaProxy == server.useCloudflareProxy && it.role == TransportRole.SHELL && !it.full && it.leaving.isEmpty() &&
                 it.lessees.size + it.reserved + it.extraChannels < SHELLS_PER_TRANSPORT && it.occupancy + 1 < it.leaseBelow
         }
         if (existing != null) {
@@ -572,7 +582,7 @@ class ServerTransportPool(
             val step = mutex.withLock {
                 prune()
                 val t = transports.firstOrNull {
-                    it.usable && !it.full && it.key() == key && it.lessees.size + it.reserved + it.extraChannels < cap &&
+                    it.usable && !it.full && it.leaving.isEmpty() && it.key() == key && it.lessees.size + it.reserved + it.extraChannels < cap &&
                         it.occupancy + 1 < it.leaseBelow
                 }
                 if (t != null) {
@@ -659,29 +669,177 @@ class ServerTransportPool(
         }
     }
 
-    /** Release [lessee]'s claim; the last one out disconnects the transport. */
-    suspend fun release(lessee: Any): Unit = mutex.withLock { releaseLocked(lessee) }
-
-    private fun releaseLocked(lessee: Any) {
-        val t = transports.firstOrNull { lessee in it.lessees } ?: return
-        t.lessees.remove(lessee)
-        t.noteDropped()
-        if (t.lessees.isEmpty() && t.reserved == 0) {
-            transports.remove(t)
-            t.end.closingLocally("drained")
-            try { t.session.disconnect() } catch (_: Exception) {}
-            FileLogger.log(TAG, "Disconnected drained transport to ${t.host} (${transports.size} left)")
-        }
+    /**
+     * Release [lessee]'s claim; the last one out ends the transport. [settled]: ends when sshd confirmed the close of the
+     * lessee's channel; the transport stays that long (at most [LANDING_MS]), so what was typed last still arrives.
+     */
+    internal suspend fun release(lessee: Any, settled: Job?) {
+        val ending = mutex.withLock { releaseLocked(lessee, settled) }
+        if (settled?.isCompleted != false) withTimeoutOrNull(CUT_WAIT_MS) { ending?.join() }
     }
 
-    /** Disconnect and forget [t] if nobody holds or awaits it. Caller holds [mutex]. */
+    suspend fun release(lessee: Any) = release(lessee, null)
+
+    private fun releaseLocked(lessee: Any, settled: Job? = null): Job? {
+        val t = transports.firstOrNull { lessee in it.lessees } ?: return null
+        t.lessees.remove(lessee)
+        t.leaving.remove(lessee)
+        if (settled != null) t.closing.add(settled)
+        t.noteDropped()
+        if (t.lessees.isNotEmpty() || t.reserved > 0) {
+            dropIfAllLeaving(t)
+            return null
+        }
+        transports.remove(t)
+        t.end.closingLocally("drained")
+        FileLogger.log(TAG, "Disconnected drained transport to ${t.host} (${transports.size} left)")
+        return retire(t)
+    }
+
+    /**
+     * [lessee] was closed, but its channel's CLOSE waits behind a write stuck in the socket; [closed] ends once sshd confirmed
+     * it. Until then the lessee stays counted and nobody new is leased onto the transport. When only such lessees are left,
+     * nobody rides it any more: its socket is closed at once, and what was stuck in it is gone with it.
+     */
+    internal suspend fun abandon(lessee: Any, closed: Job) {
+        mutex.withLock {
+            val t = transports.firstOrNull { lessee in it.lessees } ?: return
+            t.leaving[lessee] = closed
+            dropIfAllLeaving(t)
+        }
+        scope.launch { closed.join(); release(lessee) }
+    }
+
+    /** Whether a closed tab's channel already waits for a stuck write on [session] ([abandon]): the next one need not find that out again. */
+    internal fun isClogged(session: Session): Boolean = transports.any { it.session === session && it.leaving.isNotEmpty() }
+
+    /** Caller holds [mutex]. */
+    private fun dropIfAllLeaving(t: Transport) {
+        if (t.reserved > 0 || t.lessees.isEmpty() || t.leaving.size < t.lessees.size) return
+        transports.remove(t)
+        t.end.closingLocally("drained")
+        FileLogger.log(TAG, "Dropped transport to ${t.host}: its last tabs were closed behind a stuck write (${transports.size} left)")
+        cut(listOf(t))
+    }
+
+    /**
+     * End [gone], transports nobody may use any more. The sockets first ([LinkPulse.abort]): `disconnect()` alone waits
+     * behind a write stuck in one, under JSch's lock, for as long as that write lasts. The rest ends on its own.
+     */
+    private fun cut(gone: List<Transport>): List<Job> {
+        gone.forEach { LinkPulse.of(it.session)?.abort?.invoke() }
+        return gone.map { t -> scope.launch { try { t.session.disconnect() } catch (_: Exception) {} } }
+    }
+
+    /**
+     * End [t], which nobody holds and which is out of the list, away from [mutex]: a `disconnect()` writes, and a dead link
+     * that nobody reported yet still looks usable. Its socket is closed when that takes longer than [CUT_WAIT_MS].
+     */
+    private fun retire(t: Transport): Job = scope.launch {
+        if (t.usable) withTimeoutOrNull(LANDING_MS) { t.closing.toList().joinAll() }
+        val ending = scope.launch { try { t.session.disconnect() } catch (_: Exception) {} }
+        if (!t.usable || withTimeoutOrNull(CUT_WAIT_MS) { ending.join() } == null) LinkPulse.of(t.session)?.abort?.invoke()
+    }
+
+    /** Forget [t] if nobody holds or awaits it. Caller holds [mutex]. */
     private fun dropIfIdle(t: Transport) {
         if (t.lessees.isEmpty() && t.reserved <= 0) {
             transports.remove(t)
             t.end.closingLocally("idle")
-            try { t.session.disconnect() } catch (_: Exception) {}
+            retire(t)
         }
     }
+
+    // ---- old input never lands after the new connection's ----
+
+    /**
+     * What a shell types into: the tab and its tmux session. Either one names it: a tab may have been renamed, a session
+     * opened again in another tab.
+     */
+    data class Target(val tab: String, val tmux: String)
+
+    /**
+     * The machine at the other end of a connection: by its host key, the same over every route. A machine may have keys of several
+     * types and two entries may have saved different ones; then the address they reach it at tells.
+     */
+    private class Machine(val key: String?, val type: String?, val address: String?) {
+        fun same(other: Machine): Boolean = when {
+            key == null || other.key == null -> false
+            key == other.key -> true
+            else -> type != other.type && address != null && address == other.address
+        }
+    }
+
+    private fun machineOf(s: Session): Machine = s.hostKey.let { Machine(it?.key, it?.type, hostKeyAddress(s.host.orEmpty(), s.port)) }
+
+    /** Of [entry] as far as it is known: the connections of this pool, and the saved key while there is none. */
+    private fun ownMachines(): List<Machine> = transports.map { machineOf(it.session) } +
+        listOfNotNull(serverId?.let(serverStorage.hostKeys::saved)?.let { Machine(it.key, it.type, null) })
+
+    /** The shell of a closed connection until its input surely ended: sshd closed the channel, or its socket is closed. */
+    private class OldEnd(val target: Target, val session: Session, val entry: Any, val machine: Machine, val closedBySshd: () -> Boolean) {
+        val sinceNanos = System.nanoTime()
+        @Volatile var cut = false
+        /** Overdue, and its socket cannot be closed. */
+        @Volatile var unsure = false
+        fun into(t: Target) = target.tab == t.tab || target.tmux == t.tmux
+        val overdue: Boolean get() = (System.nanoTime() - sinceNanos) / 1_000_000 >= OLD_INPUT_WAIT_MS
+        fun over(): Boolean {
+            if (closedBySshd() || cut) return true
+            if (session.isConnected) return false
+            LinkPulse.of(session)?.abort?.invoke()   // JSch says so just before it closes the socket
+            return true
+        }
+    }
+
+    /** What names this pool's server entry: a pool of a replaced orchestrator has the same. */
+    private val entry: Any = serverId ?: this
+
+    /** The connection that typed into [target] over [session] is being closed, or about to be. */
+    internal fun closing(target: Target, session: Session, closedBySshd: () -> Boolean) {
+        oldEnds.removeIf { it.over() }
+        oldEnds.add(OldEnd(target, session, entry, machineOf(session), closedBySshd))
+    }
+
+    /**
+     * The closed connections that may still bring input into [target]: of this server entry, or of another one of the same machine
+     * ([Machine]). One not confirmed [OLD_INPUT_WAIT_MS] after its close loses its transport here, with the tabs that ride it (their
+     * input stands in the same socket); they reconnect.
+     */
+    private fun unsettled(target: Target): List<OldEnd> {
+        oldEnds.removeIf { it.over() }
+        val named = oldEnds.filter { it.into(target) }
+        if (named.isEmpty()) return named
+        val own by lazy { ownMachines() }
+        val left = named.filter { end -> end.entry == entry || own.any(end.machine::same) }
+        for (s in left.filter { it.overdue }.map { it.session }.distinct()) {
+            val pulse = LinkPulse.of(s)
+            if (pulse == null) { left.forEach { if (it.session === s) it.unsure = true }; continue }
+            FileLogger.log(TAG, "The closed shell of ${target.tmux} is not confirmed after ${OLD_INPUT_WAIT_MS}ms: closing its transport")
+            transports.forEach { if (it.session === s) { it.reportedDead = true; it.end.closingLocally("old input") } }
+            pulse.abort()
+            oldEnds.forEach { if (it.session === s) it.cut = true }
+            scope.launch { try { s.disconnect() } catch (_: Exception) {} }
+        }
+        return left.filterNot { it.cut }
+    }
+
+    /**
+     * Returns once no closed connection can bring input into [target] any more; a new one takes none before that. Throws when an
+     * end cannot be made sure of.
+     */
+    suspend fun awaitOldInput(target: Target) {
+        while (true) {
+            val left = unsettled(target)
+            if (left.isEmpty()) return
+            if (left.any { it.unsure }) throw java.io.IOException("the closed shell of ${target.tmux} may still deliver its input")
+            kotlinx.coroutines.delay(OLD_INPUT_POLL_MS)
+        }
+    }
+
+    /** Whether a closed connection may still bring input into [target], for input that goes another way than a terminal. Waits for nothing. */
+    suspend fun oldInputPending(target: Target): Boolean =
+        oldEnds.any { it.into(target) } && kotlinx.coroutines.withContext(Dispatchers.IO) { unsettled(target).isNotEmpty() }   // it may close a socket
 
     /**
      * Mark [session]'s transport dead. Call ONLY on transport-level evidence
@@ -714,29 +872,33 @@ class ServerTransportPool(
      * unblocks the parked channel reads immediately, so every manager's read
      * loop EOFs and per-session autoReconnect (gated + pooled) re-establishes
      * on the new network the moment it's up. Structural removal from the list
-     * happens on the next lease()'s prune.
+     * happens on the next lease()'s prune. Runs in the platform's network callback, so it never waits for a write
+     * stuck in a socket ([cut]).
      */
     fun teardownAll() {
-        transports.forEach {
+        val all = transports.toList()
+        all.forEach {
             it.reportedDead = true
             // F4: the read loops that EOF now must say it was us (a network change), not the network
             if (it.end.closingLocally("network teardown")) FileLogger.log(TAG, it.end.endedLine())
-            try { it.session.disconnect() } catch (_: Exception) {}
         }
+        val ending = cut(all)
+        runBlocking { withTimeoutOrNull(CUT_WAIT_MS) { ending.joinAll() } }
     }
 
     /** Drop unusable transports that nobody awaits. Caller holds [mutex]. */
     private fun prune() {
         val dead = transports.filter { !it.usable }
+        if (dead.isEmpty()) return
         for (t in dead) {
             transports.remove(t)
             // a write-timeout zombie (reportDead) is still connected: closing it is our decision
             if (t.session.isConnected && t.end.closingLocally("reported dead")) FileLogger.log(TAG, t.end.endedLine())
-            try { t.session.disconnect() } catch (_: Exception) {}
             if (t.lessees.isNotEmpty()) {
                 FileLogger.log(TAG, "Pruned dead transport to ${t.host} (${t.lessees.size} lessees will re-lease)")
             }
         }
+        cut(dead)
     }
 
     /** A transport the flight just connected becomes visible, with [claims] slots promised to its waiters. Under the mutex. */
@@ -749,7 +911,7 @@ class ServerTransportPool(
     /** A connected transport nobody wants any more (every claimant gave up while it connected). Under the mutex. */
     private fun disposeTransport(t: Transport) {
         t.end.closingLocally("no claimant left")
-        try { t.session.disconnect() } catch (_: Exception) {}
+        retire(t)
         FileLogger.log(TAG, "Disposed transport to ${t.host}:${t.port} role=${t.role.label} (no claimant left)")
     }
 
@@ -813,8 +975,17 @@ class ServerTransportPool(
 
     companion object {
         private const val TAG = "ServerTransportPool"
+        /** The closed shells of all pools: a replaced orchestrator has its own, and two entries may name one machine. */
+        private val oldEnds = java.util.concurrent.CopyOnWriteArrayList<OldEnd>()
         private const val DEFAULT_KEEPALIVE_MS = 10_000
         private const val MAX_LEASE_ATTEMPTS = 3
+        /** How long a transport all tabs left waits for sshd to confirm their closes, so that their last input lands. */
+        private const val LANDING_MS = 30_000L
+        /** The longest anybody waits for a `disconnect()`; one of a transport not known dead then loses its socket. */
+        private const val CUT_WAIT_MS = 300L
+        /** How long after its close an old shell may stay unconfirmed before a new connection to its session cuts it off. */
+        private const val OLD_INPUT_WAIT_MS = 5_000L
+        private const val OLD_INPUT_POLL_MS = 10L
         /**
          * Handshakes of one transport key that may run at once. OpenSSH's default `MaxStartups` 10:30:100 starts
          * dropping new connections at 10 unauthenticated ones (and through Cloudflare they all come from one

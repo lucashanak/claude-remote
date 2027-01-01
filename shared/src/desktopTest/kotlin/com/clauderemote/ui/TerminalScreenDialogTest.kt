@@ -40,6 +40,15 @@ class TerminalScreenDialogTest {
         var asking by mutableStateOf(false)
         var dialog by mutableStateOf<DialogCardState?>(null)
         val acts = mutableListOf<String>()
+        var terminalFocused = 0
+        private val focus = object : TabFocus {
+            override fun asked(waitForKeys: Boolean) = object : TabFocus.Ask {
+                override fun turn(covered: Boolean) = TabFocus.Turn.FREE
+                override suspend fun appInFront() {}
+            }
+            override fun inTextField() = true
+        }
+        private val moves = FocusMoves(focus)
 
         fun ask(d: DialogCardState?) { dialog = d; asking = true }
 
@@ -52,7 +61,7 @@ class TerminalScreenDialogTest {
                 TerminalScreen(
                     tabs = listOf(tab), activeTabId = "a", onTabSwitch = {}, onTabClose = {}, onNewTab = {}, onMenuOpen = {},
                     onSendCommand = {}, onSendMessage = {}, onSendChatCommand = {}, onSwitchModel = {}, onSendEscape = {},
-                    terminalContent = { Text("TERMINAL") }, awaitingChoice = asking, hardwareKeyboard = true, onFocusTerminal = { true }, drafts = drafts,
+                    terminalContent = { Text("TERMINAL") }, awaitingChoice = asking, hardwareKeyboard = true, focusMoves = moves, onFocusTerminal = { terminalFocused++; true }, drafts = drafts,
                     transcriptEntries = listOf(TranscriptEntry.UserPrompt("p", null, "udelej to")),
                     sessionActivities = mapOf("a" to if (asking) SessionActivity.APPROVAL_NEEDED else SessionActivity.WORKING),
                     dialogs = dialog?.let { mapOf("a" to it) }.orEmpty(), onDialogAct = { id, shown, act -> acts += "$id ${shown.token.print} $act" },
@@ -92,8 +101,10 @@ class TerminalScreenDialogTest {
 
     @Test fun theCardLeadsToTheTerminal() = Screen().run { s ->
         s.ask(open("question")); settle(900)
+        assertEquals(0, s.terminalFocused)
         click("Open terminal")
         assertTrue(terminal)
+        assertTrue(s.terminalFocused > 0, "the user's own choice: it gets the keys")
     }
 
     /** The user's own choice holds for the dialog it was made in. */

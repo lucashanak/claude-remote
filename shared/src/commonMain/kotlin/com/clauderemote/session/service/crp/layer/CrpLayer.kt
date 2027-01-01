@@ -27,6 +27,7 @@ import com.clauderemote.session.service.crp.tx.CrpTxWatches
 import com.clauderemote.session.service.crp.tx.newCrpTxSource
 import com.clauderemote.session.service.crp.conn.CrpState
 import com.clauderemote.session.service.crp.conn.CrpTransport
+import com.clauderemote.session.service.crp.codec.CrpCmd
 import com.clauderemote.session.service.crp.codec.CrpInOnce
 import com.clauderemote.session.service.crp.codec.CrpTermPty
 import com.clauderemote.session.service.crp.term.CrpTermEnv
@@ -37,6 +38,7 @@ import com.clauderemote.session.service.term.CrdTerminals
 import com.clauderemote.session.service.crp.conn.CrpLink
 import com.clauderemote.session.service.crp.input.CrpInput
 import com.clauderemote.session.service.crp.input.InOutcome
+import com.clauderemote.session.service.crp.rpc.CrpRefusal
 import com.clauderemote.session.service.crp.rpc.CrpRemoteExec
 import com.clauderemote.session.service.crp.rpc.crpRefusal
 import com.clauderemote.session.service.crp.transport.CrpLeaseHold
@@ -62,14 +64,21 @@ import java.util.concurrent.ConcurrentHashMap
  * The CRP state that lives as long as the PROCESS, not an orchestrator (B2a E4, KC-6, KHC-08): Android builds a new
  * orchestrator — and with it a new [CrpLayer] — when the activity is recreated, in the same process. What must hold "until
  * the app restarts" therefore lives here: per server the retry policy (strikes, supersedes, the reconnect cap), the Off
- * after strikes or a repeated supersede, the `E_DENIED` counts per tag (KH-12, RK-13) and the tags switched off by a
- * parity mismatch (E5, KHC-10).
+ * after strikes or a repeated supersede and the `E_DENIED` counts per tag (KH-12, RK-13). The tags switched off by a parity
+ * mismatch (E5, KHC-10) are here too, but come back sooner ([isParityOff]).
  */
 internal object CrpProcessState {
     private val policies = ConcurrentHashMap<String, CrpRetryPolicy>()
     private val denied = ConcurrentHashMap<String, ConcurrentHashMap<String, Int>>()
     private val off = ConcurrentHashMap<String, String>()
-    private val parityOff = ConcurrentHashMap<String, MutableSet<String>>()
+
+    /** A tag of a server contradicted by Stage A at [atMs] over the connection [link]: once, or twice in a row = [off]. */
+    private class Parity(val atMs: Long, val link: Long?, val off: Boolean)
+
+    private val parity = ConcurrentHashMap<Pair<String, String>, Parity>()
+
+    /** How long a contradiction counts, and how long the tag stays on Stage A after the second one. */
+    const val PARITY_MS = 1_800_000L
     private val flaps = ConcurrentHashMap<String, ArrayDeque<Long>>()
     private val streamsOffSet = ConcurrentHashMap.newKeySet<String>()
     private val keyStrikes = ConcurrentHashMap<String, ArrayDeque<Long>>()
@@ -113,14 +122,33 @@ internal object CrpProcessState {
     fun markOff(serverId: String, reason: String) { off.putIfAbsent(serverId, reason) }
 
     /** Tags that no longer ride CRP on [serverId]: denied [CrpRemoteExec.DENIED_LIMIT] times, or a parity mismatch. */
-    fun tagsOff(serverId: String): Set<String> =
-        (denied[serverId]?.filterValues { it >= CrpRemoteExec.DENIED_LIMIT }?.keys.orEmpty()) + parityOff[serverId].orEmpty()
+    fun tagsOff(serverId: String, nowMs: Long? = null, link: Long? = null): Set<String> =
+        (denied[serverId]?.filterValues { it >= CrpRemoteExec.DENIED_LIMIT }?.keys.orEmpty()) +
+            parity.keys.filter { (s, tag) -> s == serverId && isParityOff(s, tag, nowMs, link) }.map { it.second }
 
-    /** E5: a negative answer over CRP that Stage A contradicted: [tag] stays on Stage A for [serverId] until restart. */
-    fun markParityOff(serverId: String, tag: String): Boolean =
-        parityOff.getOrPut(serverId) { ConcurrentHashMap.newKeySet() }.add(tag)
+    /**
+     * E5: a negative answer over CRP that Stage A contradicted. One may be a change between the two reads; the second in a row
+     * within [PARITY_MS] over the same connection ([link]) puts [tag] of [serverId] on Stage A. true = this one did.
+     */
+    fun parityStrike(serverId: String, tag: String, nowMs: Long, link: Long?): Boolean {
+        var now = false
+        parity.compute(serverId to tag) { _, p ->
+            val fresh = p?.takeIf { it.holds(nowMs, link) }
+            now = fresh?.off == false
+            if (fresh?.off == true) fresh else Parity(nowMs, link, off = now)
+        }
+        return now
+    }
 
-    fun isParityOff(serverId: String, tag: String): Boolean = parityOff[serverId]?.contains(tag) == true
+    /** An answer over CRP that needed no confirmation: the contradiction before it was a passing one. */
+    fun parityGood(serverId: String, tag: String) { parity.computeIfPresent(serverId to tag) { _, p -> p.takeIf { it.off } } }
+
+    /** Until [PARITY_MS] passed or another connection came up. Without [nowMs] or [link] that end is not looked at. */
+    fun isParityOff(serverId: String, tag: String, nowMs: Long? = null, link: Long? = null): Boolean =
+        parity[serverId to tag]?.let { it.off && it.holds(nowMs, link) } == true
+
+    private fun Parity.holds(nowMs: Long?, link: Long?): Boolean =
+        (nowMs == null || nowMs - atMs < PARITY_MS) && (link == null || this.link == null || link == this.link)
 
     /**
      * R1, K0.6: one flap of [serverId] at [nowMs] (monotonic ms). true = it is the [FLAP_LIMIT]th within [FLAP_WINDOW_MS]: the
@@ -157,7 +185,7 @@ internal object CrpProcessState {
 
     /** Tests only: a fresh process. */
     fun resetForTest() {
-        policies.clear(); denied.clear(); off.clear(); parityOff.clear()
+        policies.clear(); denied.clear(); off.clear(); parity.clear()
         flaps.clear(); streamsOffSet.clear(); keyStrikes.clear(); keysOff.clear()
         termLosses.clear(); termOffUntil.clear()
     }
@@ -169,8 +197,13 @@ internal class CrpAttach(val store: CrpAttemptStore, val installId: String, val 
 /** The outcome of a tagged call offered to CRP: its result, or "take Stage A" with the reason (a log word). */
 internal sealed interface CrpRouted {
     class Done(val result: ExecResult) : CrpRouted
-    class StageA(val why: String) : CrpRouted
+
+    /** [tried] = the call got as far as the connection, so it may have taken time. */
+    class StageA(val why: String, val tried: Boolean = false) : CrpRouted
 }
+
+/** What follows a call with a tag of [TaggedExec.CMD] ([crpNext]); [leftMs] = what is left of the caller's time for Stage A. */
+internal class CrpTurn(val next: CrpNext, val outcome: CrpOutcome, val leftMs: Long)
 
 /** What Settings shows of one server's CRP (B2a E8, KHC-15). */
 internal data class CrpStatus(
@@ -413,16 +446,16 @@ internal class CrpLayer(
     fun status(serverId: String): CrpStatus = when {
         !crdOn(serverId) -> CrpStatus("inactive")
         attached == null -> CrpStatus("waiting")
-        else -> CrpProcessState.offReason(serverId)?.let { CrpStatus("off", it, CrpProcessState.tagsOff(serverId)) }
+        else -> CrpProcessState.offReason(serverId)?.let { CrpStatus("off", it, tagsOff(serverId)) }
             // R1: a stuck shim holds the lease (from the moment it is known, not only once the connection waits for it)
-            ?: CrpStatus("down", CrpCause.SHIM_HELD.wire, CrpProcessState.tagsOff(serverId))
+            ?: CrpStatus("down", CrpCause.SHIM_HELD.wire, tagsOff(serverId))
                 .takeIf { (holds[serverId]?.stuck?.value ?: 0) > 0 }
             ?: when (val s = servers[serverId]?.conn?.state?.value) {
-                null -> CrpStatus("down", "idle", CrpProcessState.tagsOff(serverId))
-                is CrpState.Up -> CrpStatus("up", null, CrpProcessState.tagsOff(serverId))
-                CrpState.Connecting -> CrpStatus("connecting", null, CrpProcessState.tagsOff(serverId))
-                is CrpState.Down -> CrpStatus("down", s.cause.wire, CrpProcessState.tagsOff(serverId))
-                is CrpState.Off -> CrpStatus("off", s.reason, CrpProcessState.tagsOff(serverId))
+                null -> CrpStatus("down", "idle", tagsOff(serverId))
+                is CrpState.Up -> CrpStatus("up", null, tagsOff(serverId))
+                CrpState.Connecting -> CrpStatus("connecting", null, tagsOff(serverId))
+                is CrpState.Down -> CrpStatus("down", s.cause.wire, tagsOff(serverId))
+                is CrpState.Off -> CrpStatus("off", s.reason, tagsOff(serverId))
             }
     }
 
@@ -435,7 +468,8 @@ internal class CrpLayer(
      */
     suspend fun route(serverId: String, tag: String, cmd: String, stdin: ByteArray?, totalMs: Long, periodic: Boolean): CrpRouted {
         // P9 (RK-8): only the tags of TaggedExec ever ride CRP — anything else is Stage A, with one line
-        if (tag !in TaggedExec.ALL) {
+        val isCmd = tag in TaggedExec.CMD
+        if (!isCmd && tag !in TaggedExec.ALL) {
             if (unknownTagLogged.add(tag)) log("CRP $serverId untagged tag=${CrpLog.word(tag)}")
             return CrpRouted.StageA("tag")
         }
@@ -445,19 +479,52 @@ internal class CrpLayer(
             stopServer(serverId, "flag-off")
             return CrpRouted.StageA("crd-off")
         }
+        if (isCmd && !cmdOn(serverId)) return CrpRouted.StageA("cmd-off")
         CrpProcessState.offReason(serverId)?.let { return CrpRouted.StageA("off") }
-        if (CrpProcessState.isParityOff(serverId, tag)) return CrpRouted.StageA("parity")
+        if (parityOff(serverId, tag)) return CrpRouted.StageA("parity")
         if (!windowReadable()) {
             windowOff(serverId)
             return CrpRouted.StageA("off")
         }
-        val srv = serverFor(serverId, a) ?: return CrpRouted.StageA("closed")
+        // shipping the log never starts a connection
+        val srv = (if (tag == TaggedExec.LOGSHIP) servers[serverId] else serverFor(serverId, a)) ?: return CrpRouted.StageA("closed")
         return try {
             CrpRouted.Done(srv.exec.rpc(tag, cmd, stdin, totalMs, ExecKind.SHORT, periodic))
         } catch (e: ExecUnavailable) {
             if (e.reason != ExecUnavailableReason.NOT_UP) throw e
-            CrpRouted.StageA(e.crpRefusal?.kind?.wire ?: "not-up")
+            CrpRouted.StageA(e.crpRefusal?.kind?.wire ?: "not-up", tried = true)
         }
+    }
+
+    private fun cmdOn(serverId: String): Boolean = crdFlow(serverId)?.value?.crdCmd == true
+
+    /** [route] would send a call with [tag] of [TaggedExec.CMD] now, over a connection that is already up. Starts nothing. */
+    fun cmdReady(serverId: String, tag: String): Boolean =
+        !closed && tag in TaggedExec.CMD && crdOn(serverId) && cmdOn(serverId) && CrpProcessState.offReason(serverId) == null &&
+            !parityOff(serverId, tag) && servers[serverId]?.exec?.ready(tag) == true
+
+    /** [route] for a [tag] of [TaggedExec.CMD], and what its caller does next: the one way `ConnectionRegistry` and [CrpFirst] take. */
+    suspend fun turn(
+        serverId: String, tag: String, cmd: String, stdin: ByteArray?, totalMs: Long, periodic: Boolean, negative: ProbeAnswers?,
+    ): CrpTurn {
+        val t0 = now()
+        var tried = true
+        val o = try {
+            when (val r = route(serverId, tag, cmd, stdin, totalMs, periodic && tag !in TaggedExec.WRITES)) {
+                is CrpRouted.Done -> CrpOutcome.Done(r.result)
+                is CrpRouted.StageA -> { tried = r.tried; CrpOutcome.NotRun(r.why) }
+            }
+        } catch (e: ExecUnavailable) {
+            when {
+                e.crpRefusal?.kind == CrpRefusal.Kind.EXPIRED -> CrpOutcome.Expired
+                e.reason == ExecUnavailableReason.GATE_TIMEOUT -> CrpOutcome.NotRun(CrpOutcome.BUSY)
+                else -> CrpOutcome.Unknown(e.reason)
+            }
+        }
+        val left = if (tried) totalMs - (now() - t0) else totalMs
+        val next = crpNext(tag, o, periodic, left, negative)
+        if (next == CrpNext.RESULT) CrpProcessState.parityGood(serverId, tag)
+        return CrpTurn(next, o, left)
     }
 
     /**
@@ -473,9 +540,17 @@ internal class CrpLayer(
         publish(serverId)
     }
 
+    private fun now(): Long = (attached?.clock ?: { System.nanoTime() / 1_000_000 })()
+
+    private fun link(serverId: String): Long? = servers[serverId]?.conn?.link()?.attempt
+
+    private fun parityOff(serverId: String, tag: String) = CrpProcessState.isParityOff(serverId, tag, now(), link(serverId))
+
+    private fun tagsOff(serverId: String): Set<String> = CrpProcessState.tagsOff(serverId, now(), link(serverId))
+
     /** E5 (KHC-10): a negative answer over CRP was contradicted by Stage A. */
     fun noteParityMismatch(serverId: String, tag: String) {
-        if (CrpProcessState.markParityOff(serverId, tag)) log("CRP $serverId parity tag=${CrpLog.word(tag)}")
+        if (CrpProcessState.parityStrike(serverId, tag, now(), link(serverId))) log("CRP $serverId parity tag=${CrpLog.word(tag)}")
         publish(serverId)
     }
 
@@ -520,8 +595,8 @@ internal class CrpLayer(
             foreground = fg,
             policy = CrpProcessState.policy(serverId),
             streams = sourcesOf(serverId)?.handlers.orEmpty(),
-            // always offered (R1): flipping crd-in or crd-term never reconnects; each is used only while its switch is on
-            extraFeats = listOf(CrpInOnce.FEAT, CrpTermPty.FEAT),
+            // always offered (R1): flipping crd-in, crd-term or crd-cmd never reconnects; each is used only while its switch is on
+            extraFeats = listOf(CrpInOnce.FEAT, CrpTermPty.FEAT, CrpTermPty.SEE, CrpCmd.FEAT),
             term = termsOf(serverId).port(),
             wallClock = wallClock,
             streamsOff = { CrpProcessState.streamsOff(serverId) },
@@ -547,6 +622,7 @@ internal class CrpLayer(
         servers[serverId] = srv
         srv.jobs += scope.launch {
             srv.conn.state.collect { s ->
+                if (s is CrpState.Up) srv.exec.noteUp()
                 // E4: an Off the policy decided (strikes, a repeated supersede) holds until the app restarts
                 if (s is CrpState.Off && (s.reason == "strikes" || s.reason == "superseded")) CrpProcessState.markOff(serverId, s.reason)
                 publish(serverId)
@@ -571,6 +647,7 @@ internal class CrpLayer(
     /** `releaseExecLayer`: every connection of this layer stops (Off); the process state stays. */
     fun close() {
         synchronized(this) { closed = true } // R2: before any stop below — a connection that ends for it says RELEASED
+        CrpFirst.drop(this) // the process must not hold a replaced orchestrator through it
         _attachedFlow.value = false
         for (id in servers.keys.toList()) stopServer(id, "released")
         scope.launch { kotlinx.coroutines.delay(CrpConnection.STOP_GRACE_MS + 500); scope.cancel() }

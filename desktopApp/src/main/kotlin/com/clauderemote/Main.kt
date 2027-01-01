@@ -8,8 +8,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
-import com.clauderemote.session.RowSnapshot
-import com.clauderemote.session.ScreenStateSnapshot
 import com.clauderemote.session.SessionOrchestrator
 import com.clauderemote.session.TabManager
 import com.clauderemote.session.service.NotificationPolicy
@@ -19,8 +17,8 @@ import com.clauderemote.storage.ServerStorage
 import com.clauderemote.ui.App
 import com.clauderemote.ui.terminal.SshTerminalStarter
 import com.clauderemote.ui.terminal.SshTtyConnector
+import com.clauderemote.ui.terminal.readJediTermSnapshot
 import com.clauderemote.util.FileLogger
-import com.jediterm.terminal.TerminalColor
 import com.jediterm.terminal.TtyConnector
 import com.jediterm.terminal.ui.JediTermWidget
 import java.awt.BorderLayout
@@ -189,6 +187,12 @@ private object TerminalScroll {
     val scrolledUp = mutableStateOf(false)
     val pendingOutput = mutableStateOf(false)
 
+    /**
+     * Makes the two states before the first composition: made by the first output of a terminal, on a thread of its own, they are younger
+     * than the snapshot a composition may be reading them in, and that ends the app.
+     */
+    fun create() = Unit
+
     /** Latched while off-bottom output arrives; cleared on return to the bottom. */
     private var sawOutputWhileScrolled = false
 
@@ -243,6 +247,7 @@ fun main() {
     MacMetal.decide()
     com.clauderemote.ui.components.DesktopWindowing.inWindowSurfaces = NativeWayland.active
     com.clauderemote.ui.DesktopRuntime.windowSystem = NativeWayland.settingsNote()
+    TerminalScroll.create()
     runApp()
 }
 
@@ -283,6 +288,14 @@ private fun runApp() = application {
     sessionOrchestrator.startSessionSwitchWatch()
     // Jarvis' conversation mode (F5a): desktop Soniox dictation + read-aloud over this orchestrator
     com.clauderemote.voice.DesktopJarvisTalk.install(kotlinx.coroutines.flow.MutableStateFlow(sessionOrchestrator))
+    // Voice assistant; not `voice`: on a server that also runs this app that directory is cr-voice's own
+    val voiceAssistant = com.clauderemote.voice.assistant.VoiceAssistant(
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default),
+        com.clauderemote.voice.assistant.OrchestratorVoiceLink(kotlinx.coroutines.flow.MutableStateFlow(sessionOrchestrator)),
+        com.clauderemote.voice.assistant.VoiceQueue(File(System.getProperty("user.home"), ".claude-remote/voice-queue")),
+        switchedOn = { appSettings.voiceAssistantEnabled },
+        mode = com.clauderemote.voice.assistant.VoiceMode({ appSettings.voiceTextMode }, { appSettings.voiceTextMode = it }),
+    )
     val sshKeyManager = com.clauderemote.connection.SshKeyManager(prefs)
 
     // Create connector and wire SSH output → JediTerm
@@ -325,7 +338,6 @@ private fun runApp() = application {
             // repaint() here ensures the clear+buffer replay is always
             // rendered without waiting for the next user-input event.
             widget.terminalPanel.repaint()
-            widget.terminalPanel.requestFocusInWindow()
             val buffer = widget.terminalTextBuffer
             val cols = buffer?.width?.takeIf { it > 0 }
                 ?: connector.lastTermSize?.columns
@@ -350,7 +362,7 @@ private fun runApp() = application {
     // iteration). Shadow emulators per session would lift this — left for later.
     sessionOrchestrator.screenReader = { sessionId ->
         if (tabManager.activeTabId.value != sessionId || sessionOrchestrator.terminalIsStale(sessionId)) null
-        else readJediTermSnapshot(termWidget, rowCount = 16)
+        else readJediTermSnapshot(termWidget)
     }
     sessionOrchestrator.fullScreenReader = { sessionId ->
         if (tabManager.activeTabId.value != sessionId || sessionOrchestrator.terminalIsStale(sessionId)) null
@@ -536,7 +548,8 @@ private fun runApp() = application {
         com.clauderemote.desktop.ExitFlush(com.clauderemote.session.PendingCloses.EXIT_WAIT_MS) {
             val closes = sessionOrchestrator.pendingCloses.flush()
             val drafts = com.clauderemote.ui.PromptDrafts.shared.flush()
-            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { drafts?.join(); closes.join() }
+            val written = voiceAssistant.flushDraft()
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { drafts?.join(); written?.join(); closes.join() }
         }
     }
     val exitAfterPendingCloses: () -> Unit = {
@@ -634,7 +647,7 @@ private fun runApp() = application {
         LaunchedEffect(com.clauderemote.ui.PowerSaving.enabled) {
             (termWidget?.terminalPanel as? FontReinitTerminalPanel)?.showCaretNow()
         }
-        // Quick access: Ctrl+Shift+J (Jarvis) and Ctrl+Shift+D (Velín) from anywhere in the app, the Raw view's Swing
+        // Quick access: Ctrl+Shift+J (Jarvis), Ctrl+Shift+D (Velín) and Ctrl+Shift+S (dictation) from anywhere in the app, the Raw view's Swing
         // terminal included — Compose's key handlers never see a key the SwingPanel has focus for, so this catches them
         // at the AWT level first (the same keys as AppShortcuts; plain Ctrl+J/D stay the terminal's).
         val quickAccessRequests = androidx.compose.runtime.remember {
@@ -642,12 +655,25 @@ private fun runApp() = application {
         }
         // The other shortcuts, only for the terminal: everywhere else Compose has them.
         val shortcuts = androidx.compose.runtime.remember { com.clauderemote.desktop.DesktopShortcuts() }
+        // Where the keys go after a switch of the tab or the view; the only one here that moves the focus to the terminal.
+        val tabFocus = androidx.compose.runtime.remember(window) {
+            com.clauderemote.ui.terminal.DesktopTabFocus(window) { termWidget?.terminalPanel }
+        }
+        DisposableEffect(tabFocus) {
+            tabFocus.install()
+            onDispose { tabFocus.uninstall() }
+        }
         DisposableEffect(window) {
             val chord = QuickAccessChord()
             val dispatcher = java.awt.KeyEventDispatcher { e ->
-                if (e.component?.let { javax.swing.SwingUtilities.getWindowAncestor(it) } !== window &&
-                    e.component !== window) return@KeyEventDispatcher false
-                chord.consume(e)?.let { quickAccessRequests.value = it }
+                // first, and for every window of the app: the Enter the voice panel has used
+                if (com.clauderemote.desktop.swallowSpentEnter(e)) return@KeyEventDispatcher true
+                val from = e.component as? java.awt.Window ?: e.component?.let { javax.swing.SwingUtilities.getWindowAncestor(it) }
+                // over a raw terminal a running dictation has a window of its own: the same keys end it there
+                if (from !== window && (from?.owner !== window || voiceAssistant.phase.value !is com.clauderemote.voice.assistant.VoicePhase.Listening)) {
+                    return@KeyEventDispatcher false
+                }
+                chord.consume(e)?.let { if (from === window || it == com.clauderemote.session.QuickTarget.DICTATE || it == com.clauderemote.session.QuickTarget.WRITE) quickAccessRequests.value = it }
                 val inTerminal = termWidget?.let { javax.swing.SwingUtilities.isDescendingFrom(e.component, it) } == true
                 chord.swallowed || inTerminal && shortcuts.consume(e)
             }
@@ -711,10 +737,12 @@ private fun runApp() = application {
             )
         ) {
             App(
+                voice = voiceAssistant,
                 quickAccessRequests = quickAccessRequests,
                 openSessionRequests = openSessionRequests,
                 externalShortcuts = shortcuts.requests,
-                onFocusTerminal = { termWidget?.terminalPanel?.let { it.isShowing && it.requestFocusInWindow() } == true },
+                onFocusTerminal = tabFocus::focusTerminal,
+                tabFocus = tabFocus,
                 serverStorage = serverStorage,
                 appSettings = appSettings,
                 folderPolicyStorage = folderPolicyStorage,
@@ -1857,48 +1885,6 @@ private fun installDragScroller(termPanel: com.jediterm.terminal.ui.TerminalPane
     }
 }
 
-/**
- * Snapshot the bottom [rowCount] rows of the JediTerm widget with per-cell
- * foreground color info for [com.clauderemote.session.ScreenStateClassifier].
- *
- * [com.jediterm.terminal.model.TerminalTextBuffer] has an internal lock, so
- * this can be called from any thread — we acquire the lock ourselves.
- */
-private fun readJediTermSnapshot(widget: JediTermWidget?, rowCount: Int): ScreenStateSnapshot? {
-    val w = widget ?: return null
-    val buffer = try { w.terminalTextBuffer } catch (_: Throwable) { return null } ?: return null
-    buffer.lock()
-    try {
-        val cols = buffer.width
-        val rows = buffer.height
-        if (cols <= 0 || rows <= 0) return null
-        val startRow = (rows - rowCount).coerceAtLeast(0)
-        val result = ArrayList<RowSnapshot>(rows - startRow)
-        for (r in startRow until rows) {
-            val line = buffer.getLine(r) ?: continue
-            val text = CharArray(cols) { ' ' }
-            val reds = BooleanArray(cols)
-            var col = 0
-            line.forEachEntry { entry ->
-                val isRed = isReddishFgJedi(entry.style?.foreground)
-                val s = entry.text?.toString() ?: ""
-                val len = entry.length
-                var i = 0
-                while (i < len && col < cols) {
-                    if (i < s.length) text[col] = s[i]
-                    reds[col] = isRed
-                    i++
-                    col++
-                }
-            }
-            result.add(RowSnapshot(String(text), reds))
-        }
-        return ScreenStateSnapshot(result, cols)
-    } finally {
-        buffer.unlock()
-    }
-}
-
 /** De-wrap tmux hard-wrapped lines: join a line to the next when it fills the
  *  full terminal width (tmux wraps without setting JediTerm's isWrapped flag). */
 private fun dewrapFullWidth(text: String, columns: Int): String {
@@ -1940,30 +1926,6 @@ private fun readJediTermFullText(widget: JediTermWidget?): String? {
         return sb.toString()
     } finally {
         buffer.unlock()
-    }
-}
-
-/**
- * Is the JediTerm foreground color "reddish"? Mirrors the Android variant in
- * [com.termux.terminal.SshTerminalSession.isReddishFg] — checks ANSI red
- * (indices 1 & 9), common 256-color reds, and 24-bit with dominant red.
- */
-private fun isReddishFgJedi(fg: TerminalColor?): Boolean {
-    if (fg == null) return false
-    if (fg.isIndexed) {
-        return when (fg.colorIndex) {
-            1, 9, 88, 124, 160, 196, 197, 203, 204 -> true
-            else -> false
-        }
-    }
-    return try {
-        val c = fg.toColor()
-        val r = c.red
-        val g = c.green
-        val b = c.blue
-        r >= 120 && r > g + 40 && r > b + 40
-    } catch (_: Throwable) {
-        false
     }
 }
 
@@ -2071,7 +2033,8 @@ internal class QuickAccessChord {
                     }
                     return null
                 }
-                // an auto-repeat asks again; harmless (App runs one Jarvis lookup at a time, the Velín is idempotent),
+                // an auto-repeat asks again; harmless (App runs one Jarvis lookup at a time and drops the repeats of a
+                // dictation, the Velín is idempotent),
                 // and a release lost to a focus change can never leave the chord deaf
                 swallowed = true
                 this.held = e.keyCode
@@ -2088,7 +2051,7 @@ internal class QuickAccessChord {
     }
 }
 
-/** Ctrl+Shift+J / Ctrl+Shift+D / Ctrl+Shift+P (no Alt/Meta) as a quick-access target; null for every other key. */
+/** Ctrl+Shift+J / Ctrl+Shift+D / Ctrl+Shift+P / Ctrl+Shift+S (no Alt/Meta) as a quick-access target; null for every other key. */
 internal fun quickAccessTarget(keyCode: Int, ctrl: Boolean, shift: Boolean, alt: Boolean, meta: Boolean): com.clauderemote.session.QuickTarget? {
     if (!ctrl || !shift || alt || meta) return null
     return when (keyCode) {
@@ -2096,6 +2059,9 @@ internal fun quickAccessTarget(keyCode: Int, ctrl: Boolean, shift: Boolean, alt:
         java.awt.event.KeyEvent.VK_D -> com.clauderemote.session.QuickTarget.VELIN
         // "Promluvit": Jarvis' tab and the conversation mode (F5a); not U, the IBus/GTK Unicode entry on Linux
         java.awt.event.KeyEvent.VK_P -> com.clauderemote.session.QuickTarget.JARVIS_TALK
+        java.awt.event.KeyEvent.VK_S -> com.clauderemote.session.QuickTarget.DICTATE
+        // "input": the voice assistant's field
+        java.awt.event.KeyEvent.VK_I -> com.clauderemote.session.QuickTarget.WRITE
         else -> null
     }
 }

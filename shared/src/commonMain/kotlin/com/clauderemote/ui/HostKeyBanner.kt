@@ -2,8 +2,9 @@ package com.clauderemote.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -32,7 +33,7 @@ import com.clauderemote.ui.theme.CRType
  * A column, not an overlay: the desktop terminal is a heavyweight component that would draw over an overlay.
  */
 @Composable
-fun HostKeyBannerColumn(onEditServer: (String) -> Unit, content: @Composable ColumnScope.() -> Unit) {
+fun HostKeyBannerColumn(onEditServer: (String) -> Unit, content: @Composable BoxScope.() -> Unit) {
     val refusals by HostKeyPins.refusals.collectAsState()
     HostKeyBannerLayout(refusals, onEditServer, WindowInsets.systemBars.only(WindowInsetsSides.Top), content)
 }
@@ -46,7 +47,7 @@ internal fun HostKeyBannerLayout(
     refusals: List<HostKeyMismatchException>,
     onEditServer: (String) -> Unit,
     topInsets: WindowInsets,
-    content: @Composable ColumnScope.() -> Unit,
+    content: @Composable BoxScope.() -> Unit,
 ) {
     Column(Modifier.fillMaxSize()) {
         if (refusals.isNotEmpty()) {
@@ -68,7 +69,8 @@ internal fun HostKeyBannerLayout(
             }
         }
         val below = if (refusals.isEmpty()) Modifier else Modifier.consumeWindowInsets(topInsets)
-        Column(Modifier.weight(1f).fillMaxWidth().then(below)) { content() }
+        // A Box: in a column whatever the app draws over its screens (a button, the snackbar on Android) took their height.
+        Box(Modifier.weight(1f).fillMaxWidth().then(below)) { content() }
     }
 }
 

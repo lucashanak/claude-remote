@@ -37,8 +37,8 @@ var DefaultRPCMix = []RPCCall{
 		"git rev-parse --abbrev-ref HEAD 2>/dev/null\ngit status --porcelain 2>/dev/null | head -1\n" +
 		"git rev-list --left-right --count @{u}...HEAD 2>/dev/null"},
 	{"probe.has-session", `CR_F=$(mktemp) || exit 1; trap 'rm -f "${CR_F:?}"' EXIT; trap 'exit 1' HUP PIPE TERM; ` +
-		`if command -v timeout >/dev/null 2>&1; then LC_ALL=C timeout 3 tmux has-session -t '=claude-server-cashy' </dev/null >/dev/null 2>"$CR_F"; ` +
-		`else LC_ALL=C tmux has-session -t '=claude-server-cashy' </dev/null >/dev/null 2>"$CR_F"; fi; CR_R=$?; ` +
+		`if command -v timeout >/dev/null 2>&1; then LC_ALL=C timeout 3 tmux has-session -t '=claude-server-kasa' </dev/null >/dev/null 2>"$CR_F"; ` +
+		`else LC_ALL=C tmux has-session -t '=claude-server-kasa' </dev/null >/dev/null 2>"$CR_F"; fi; CR_R=$?; ` +
 		`if [ $CR_R -eq 0 ]; then echo YES; elif [ $CR_R -eq 1 ] && grep -qE "can't find session|no server running|error connecting to .*\(No such file or directory\)" "$CR_F"; then echo NO; fi`},
 }
 

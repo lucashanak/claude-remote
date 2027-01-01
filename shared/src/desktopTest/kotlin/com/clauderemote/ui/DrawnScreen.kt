@@ -34,7 +34,7 @@ import kotlin.coroutines.CoroutineContext
  * what an earlier test left there (a snapshot observer of another window) applies snapshots on it, and must not do so amid a frame.
  */
 @OptIn(InternalComposeUiApi::class)
-internal class DrawnScreen(val width: Int, val height: Int, font: Float = 1f, content: @Composable () -> Unit) : AutoCloseable {
+internal class DrawnScreen(val width: Int, val height: Int, font: Float = 1f, private val clock: FrameTime? = null, content: @Composable () -> Unit) : AutoCloseable {
     private val owners = mutableListOf<SemanticsOwner>()
     private val platform = object : PlatformContext by PlatformContext.Empty {
         override val semanticsOwnerListener = object : PlatformContext.SemanticsOwnerListener {
@@ -50,7 +50,7 @@ internal class DrawnScreen(val width: Int, val height: Int, font: Float = 1f, co
     private val scene = onEventThread { CanvasLayersComposeScene(
         density = Density(1f, font),
         size = IntSize(width, height),
-        coroutineContext = object : CoroutineDispatcher() {
+        coroutineContext = clock ?: object : CoroutineDispatcher() {
             override fun dispatch(context: CoroutineContext, block: Runnable) { work.add(block) }
         },
         composeSceneContext = object : ComposeSceneContext { override val platformContext = platform },
@@ -66,8 +66,17 @@ internal class DrawnScreen(val width: Int, val height: Int, font: Float = 1f, co
         return result!!.getOrThrow()
     }
 
-    /** Frames on the real clock, which `delay` runs on too. */
+    /** Frames on the real clock, which `delay` runs on too. With a [clock] both run on that one, and as in a window a frame is drawn only when something asks for it. */
     fun settle(ms: Long = 150) = onEventThread {
+        if (clock != null) {
+            repeat(maxOf(10, (ms / 16 + 1).toInt())) {
+                Snapshot.sendApplyNotifications()
+                clock.run()
+                if (scene.hasInvalidations()) { surface.canvas.clear(0); scene.render(surface.canvas.asComposeCanvas(), clock.nanos) }
+                clock.passNanos(16_000_000)
+            }
+            return@onEventThread
+        }
         val end = System.currentTimeMillis() + ms
         var frames = 0
         while (frames < 10 || System.currentTimeMillis() < end) {

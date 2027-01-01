@@ -24,8 +24,8 @@ class SessionSwitchContractTest {
 
     private val golden = SessionSwitchRequest(
         id = "sw-20261207T071000-3f9a", at = 1796627400000, expires = 1796628000000,
-        tmux = "claude-server-claude-remote-yolo--crd-b1b", claudeSessionId = "573641f8-f3de-48dc-9a85-51df9bceeb9f",
-        from = "default", to = "lukas-kontexta-cz", why = "účet výchozí stojí na limitu",
+        tmux = "claude-server-claude-remote-yolo--crd-b1b", claudeSessionId = "aa000001-0000-4000-8000-000000000001",
+        from = "default", to = "libor-korvetta-xx", why = "účet výchozí stojí na limitu",
         ops = "x-20261207T070958-1a2b",
     )
 
@@ -68,7 +68,7 @@ class SessionSwitchContractTest {
     }
 
     @Test fun liveNamesWithTildeAndUtf8AreTakenWhatTmuxCannotHoldIsNot() {
-        for (name in listOf("claude-server-~-yolo--test", "claude-server-kontexta-deploy-yolo--směrovani", "claude-server-My Project")) {
+        for (name in listOf("claude-server-~-yolo--test", "claude-server-korvetta-deploy-yolo--směrovani", "claude-server-My Project")) {
             assertTrue(TmuxNameParser.isPlausibleName(name), name)
             assertEquals(name, SessionSwitch.parseRequest(fixture("request.json").replace(golden.tmux, name))?.tmux)
         }
@@ -83,12 +83,12 @@ class SessionSwitchContractTest {
     @Test fun aRequestThisAppMayNotActOnIsNoRequest() {
         val r = fixture("request.json")
         assertNull(SessionSwitch.parseRequest(r.replace("\"v\":1", "\"v\":2")))
-        assertNull(SessionSwitch.parseRequest(r.replace("lukas-kontexta-cz", "../x")), "slot")
+        assertNull(SessionSwitch.parseRequest(r.replace("libor-korvetta-xx", "../x")), "slot")
         assertNull(SessionSwitch.parseRequest(r.replace("\"expires\":1796628000000", "\"expires\":1796627400000")), "expires after at")
         assertNull(SessionSwitch.parseRequest(r.replace(golden.ops!!, "x-1'; rm -rf ~")), "ops charset")
         assertNull(SessionSwitch.parseRequest(r.dropLast(5)), "torn")
         assertEquals(null, SessionSwitch.parseRequest(r.replace("\"ops\":\"${golden.ops}\"", "\"ops\":null"))?.ops)
-        assertNull(SessionSwitch.parseRequest(r.replace("573641f8-f3de-48dc-9a85-51df9bceeb9f", "a b"))!!.claudeSessionId, "a bad uuid is no uuid")
+        assertNull(SessionSwitch.parseRequest(r.replace("aa000001-0000-4000-8000-000000000001", "a b"))!!.claudeSessionId, "a bad uuid is no uuid")
     }
 
     @Test fun thePollSplitsRequestsAndResultsAndAHalfAnswerIsNothing() {
@@ -109,21 +109,21 @@ class SessionSwitchContractTest {
         for (l in lines) assertEquals(l.startsWith("+"), SessionSwitch.highImpact(l.substring(1)), l)
     }
 
-    private fun tab(folder: String = "~/kontexta", model: ClaudeModel = ClaudeModel.OPUS, tmux: String = golden.tmux) = SessionSwitchTab(
-        "tab-1", "srv", tmux, null, golden.claudeSessionId, folder, ClaudeMode.YOLO, model, home = "/home/lucas",
+    private fun tab(folder: String = "~/korvetta", model: ClaudeModel = ClaudeModel.OPUS, tmux: String = golden.tmux) = SessionSwitchTab(
+        "tab-1", "srv", tmux, null, golden.claudeSessionId, folder, ClaudeMode.YOLO, model, home = "/home/user",
     )
 
-    private val ACC = setOf("lukas-kontexta-cz", "lukashanak@kontexta.cz", "hanakl@nekrachni.cz")
+    private val ACC = setOf("libor-korvetta-xx", "liborhavel@korvetta.xx", "havell@nordlicht.xx")
 
     @Test fun b3ThePolicyAndI7AndALocalModelBarTheMove() {
-        val policy = """{"~/kontexta":{"defaultAccountSlug":"lukas-kontexta-cz","allowedAccountSlugs":["lukas-kontexta-cz","lukashanak@kontexta.cz"]}}"""
+        val policy = """{"~/korvetta":{"defaultAccountSlug":"libor-korvetta-xx","allowedAccountSlugs":["libor-korvetta-xx","liborhavel@korvetta.xx"]}}"""
         assertNull(SessionSwitch.notAllowed(golden, tab(), policy, ACC))
-        assertNull(SessionSwitch.notAllowed(golden, tab(folder = "/home/lucas/kontexta"), policy, ACC), "the app's own folder matching")
-        assertTrue(SessionSwitch.notAllowed(golden.copy(to = "hanakl@nekrachni.cz"), tab(), policy, ACC)!!.startsWith("notallowed"))
+        assertNull(SessionSwitch.notAllowed(golden, tab(folder = "/home/user/korvetta"), policy, ACC), "the app's own folder matching")
+        assertTrue(SessionSwitch.notAllowed(golden.copy(to = "havell@nordlicht.xx"), tab(), policy, ACC)!!.startsWith("notallowed"))
         assertTrue(SessionSwitch.notAllowed(golden.copy(to = "default"), tab(), policy, ACC)!!.startsWith("notallowed"))
-        assertNull(SessionSwitch.notAllowed(golden.copy(to = "hanakl@nekrachni.cz"), tab(folder = "~/jine"), policy, ACC), "no policy = all")
+        assertNull(SessionSwitch.notAllowed(golden.copy(to = "havell@nordlicht.xx"), tab(folder = "~/jine"), policy, ACC), "no policy = all")
         assertNull(SessionSwitch.notAllowed(golden, tab(), SessionSwitch.NO_POLICIES, ACC))
-        assertEquals(SessionSwitch.POLICY_UNREADABLE, SessionSwitch.notAllowed(golden, tab(), "{\"~/kont", ACC))
+        assertEquals(SessionSwitch.POLICY_UNREADABLE, SessionSwitch.notAllowed(golden, tab(), "{\"~/korv", ACC))
         assertEquals(SessionSwitch.POLICY_UNREADABLE, SessionSwitch.notAllowed(golden, tab(), null, ACC))
         assertTrue(SessionSwitch.notAllowed(golden, tab(tmux = "claude-server-backendV2-yolo--DB-PROD"), policy, ACC)!!.contains("PROD"))
         assertTrue(SessionSwitch.notAllowed(golden, tab(model = ClaudeModel.LOCAL), policy, ACC)!!.contains("local"))
@@ -160,8 +160,8 @@ class SessionSwitchContractTest {
             "MISMATCH conversation", "MISMATCH panes", "MISMATCH flags")) {
             written += (SessionSwitch.parseSwitch(out(t)) as SessionSwitch.SwitchRun.Failed).why
         }
-        val policy = """{"~/kontexta":{"allowedAccountSlugs":["hanakl@nekrachni.cz"]}}"""
-        written += SessionSwitch.notAllowed(golden, tab(), policy, setOf("hanakl@nekrachni.cz"))!!
+        val policy = """{"~/korvetta":{"allowedAccountSlugs":["havell@nordlicht.xx"]}}"""
+        written += SessionSwitch.notAllowed(golden, tab(), policy, setOf("havell@nordlicht.xx"))!!
         written += SessionSwitch.notAllowed(golden, tab(tmux = "claude-server-x-yolo--deploy"), null, null)!!
         written += SessionSwitch.notAllowed(golden, tab(model = ClaudeModel.LOCAL), null, null)!!
         written += "unknown" // the ok:null result (SessionSwitchAgent)
@@ -189,33 +189,33 @@ class SessionSwitchContractTest {
 
     @Test fun aConversationIdIsAUuidAndNothingElse() {
         val r = fixture("request.json")
-        for (bad in listOf("--dangerously-skip-permissions", "-573641f8-f3de-48dc-9a85-51df9bceeb9", "573641F8-F3DE-48DC-9A85-51DF9BCEEB9F",
-            "573641f8f3de48dc9a8551df9bceeb9f", "573641f8-f3de-48dc-9a85-51df9bceeb9f0", "abcdefgh")) {
+        for (bad in listOf("--dangerously-skip-permissions", "-aa000001-f3de-48dc-9a85-51df9bceeb9", "AA000001-0000-4000-8000-000000000001",
+            "aa000001f3de48dc9a8551df9bceeb9f", "aa000001-0000-4000-8000-0000000000010", "abcdefgh")) {
             assertNull(SessionSwitch.parseRequest(r.replace(golden.claudeSessionId!!, bad))!!.claudeSessionId, bad)
         }
         assertEquals(golden.claudeSessionId, SessionSwitch.parseRequest(r)!!.claudeSessionId)
     }
 
     @Test fun thePolicyFailsClosedOnAnythingNotWhollyReadable() {
-        val ok = """{"~/kontexta":{"defaultAccountSlug":null,"allowedAccountSlugs":["lukas-kontexta-cz"]}}"""
-        val have = setOf("lukas-kontexta-cz")
+        val ok = """{"~/korvetta":{"defaultAccountSlug":null,"allowedAccountSlugs":["libor-korvetta-xx"]}}"""
+        val have = setOf("libor-korvetta-xx")
         assertNull(SessionSwitch.notAllowed(golden, tab(), ok, have))
         for (bad in listOf(
             "", "[]", "\"x\"", "null",
-            """{"_note":"hand edited","~/kontexta":{"allowedAccountSlugs":["lukas-kontexta-cz"]}}""",
-            """{"~/old":null,"~/kontexta":{"allowedAccountSlugs":["lukas-kontexta-cz"]}}""",
-            """{"~/kontexta":{"allowedAccountSlugs":"lukas-kontexta-cz"}}""",
-            """{"~/kontexta":{"allowedAccountSlugs":[1]}}""",
+            """{"_note":"hand edited","~/korvetta":{"allowedAccountSlugs":["libor-korvetta-xx"]}}""",
+            """{"~/old":null,"~/korvetta":{"allowedAccountSlugs":["libor-korvetta-xx"]}}""",
+            """{"~/korvetta":{"allowedAccountSlugs":"libor-korvetta-xx"}}""",
+            """{"~/korvetta":{"allowedAccountSlugs":[1]}}""",
         )) assertEquals(SessionSwitch.POLICY_UNREADABLE, SessionSwitch.notAllowed(golden, tab(), bad, have), bad)
         // the folder's allowed accounts exist on the server no more: nothing is allowed, never everything
-        assertEquals(SessionSwitch.POLICY_UNREADABLE, SessionSwitch.notAllowed(golden, tab(), ok, setOf("hanakl@nekrachni.cz")))
+        assertEquals(SessionSwitch.POLICY_UNREADABLE, SessionSwitch.notAllowed(golden, tab(), ok, setOf("havell@nordlicht.xx")))
         assertEquals(SessionSwitch.POLICY_UNREADABLE, SessionSwitch.notAllowed(golden, tab(), ok, null))
         // `default` always exists; a folder without a rule and an empty rule are unrestricted
-        val dflt = """{"~/kontexta":{"allowedAccountSlugs":["default","gone"]}}"""
+        val dflt = """{"~/korvetta":{"allowedAccountSlugs":["default","gone"]}}"""
         assertTrue(SessionSwitch.notAllowed(golden, tab(), dflt, emptySet())!!.startsWith("notallowed: "))
         assertNull(SessionSwitch.notAllowed(golden.copy(to = "default"), tab(), dflt, emptySet()))
         assertNull(SessionSwitch.notAllowed(golden, tab(folder = "~/jine"), ok, emptySet()))
-        assertNull(SessionSwitch.notAllowed(golden, tab(), """{"~/kontexta":{}}""", emptySet()))
+        assertNull(SessionSwitch.notAllowed(golden, tab(), """{"~/korvetta":{}}""", emptySet()))
     }
 
     @Test fun theModeClassesNeverLetOneModeRunAsAnother() {

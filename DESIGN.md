@@ -96,7 +96,7 @@ User vybere server, folder, claude options → app otevře tmux session s `claud
 │  SERVERS                    │
 │  ┌─────────────────────┐   │
 │  │ 🖥️ prod-server       │   │
-│  │   user@192.168.1.10 │   │
+│  │   user@192.0.2.10 │   │
 │  │   [Connect]         │   │
 │  └─────────────────────┘   │
 │  ┌─────────────────────┐   │

@@ -59,6 +59,7 @@ import com.clauderemote.ui.components.DesktopWindowing
 import com.clauderemote.ui.theme.*
 import com.clauderemote.util.FileLogger
 import com.clauderemote.util.UpdateInfo
+import com.clauderemote.voice.assistant.*
 import com.clauderemote.voice.conversation.JarvisTalk
 import com.clauderemote.voice.conversation.JarvisTalkHost
 import com.clauderemote.voice.conversation.TalkPhase
@@ -121,13 +122,15 @@ class ScreenGalleryTest {
     // ---- drawing ----------------------------------------------------------------------------------------------
 
     /** [trim] cuts the empty rows below the content: for a whole scrolled screen or a single component. */
-    private data class Size(val tag: String, val w: Int, val h: Int, val density: Float, val font: Float = 1f, val look: AppearanceState = AppearanceState(), val trim: Boolean = false)
+    private data class Size(val tag: String, val w: Int, val h: Int, val density: Float, val font: Float = 1f, val look: AppearanceState = AppearanceState(), val trim: Boolean = false, val inverted: Boolean = false)
 
     private val phone = Size("telefon", 393, 852, 2f)
     private val phoneBig = phone.copy(tag = "telefon-pismo16", font = 1.6f)
     private val narrow = Size("uzky", 320, 640, 2f)
     private val desktop = Size("desktop", 1280, 800, 1f)
     private fun Size.glass() = copy(tag = "$tag-glass", look = look.copy(variant = CRVariant.Glass))
+    /** "Invert colours", the app's light form (desktop). */
+    private fun Size.light() = copy(tag = "$tag-svetly", inverted = true)
     private fun Size.dense() = copy(tag = "$tag-dense", look = look.copy(density = CRDensity.Dense))
     private fun Size.compact() = copy(tag = "$tag-compact", look = look.copy(density = CRDensity.Compact))
     private fun Size.whole(height: Int = 5000) = copy(tag = "$tag-cele", h = height, trim = true)
@@ -209,7 +212,7 @@ class ScreenGalleryTest {
         // One thread for the composition, its effects and the frames, as in the app's event loop.
         val loop = coroutineContext[ContinuationInterceptor]!!
         val scene = Scene((s.w * s.density).toInt(), (s.h * s.density).toInt(), Density(s.density, s.font), loop) {
-            CRTheme(s.look) { Box(Modifier.fillMaxSize().background(CRTheme.colors.bg)) { content() } } // as in App.kt
+            CRTheme(s.look) { Box(Modifier.fillMaxSize().then(if (s.inverted) Modifier.invertedColors() else Modifier).background(CRTheme.colors.bg)) { content() } } // as in App.kt
         }
         try {
             var time = 0L
@@ -275,8 +278,9 @@ class ScreenGalleryTest {
     private fun Launcher(
         servers: List<SshServer>, tabs: List<ClaudeSession>, activities: Map<String, SessionActivity>, remotes: List<RemoteSession>,
         loading: Boolean = false, health: Map<String, ServerHealth> = emptyMap(), closed: RecentlyClosedUi? = null, priorities: Map<String, Set<String>> = emptyMap(),
-        silent: List<String> = emptyList(), filter: SessionFilter = SessionFilter.All,
+        silent: List<String> = emptyList(), filter: SessionFilter = SessionFilter.All, voiceTasks: (@Composable () -> Unit)? = null,
     ) = LauncherScreen(
+        voiceTasks = voiceTasks, voiceButton = voiceTasks != null,
         search = androidx.compose.runtime.remember { LauncherSearch().also { it.filter = filter } }, onNewSession = {},
         servers = servers, activeSessions = tabs, sessionActivities = activities, remoteSessions = remotes, remoteSessionsLoading = loading,
         onRefreshRemote = {}, onConnectAll = {}, onSwitchModelAll = {}, onSwitchEffortAll = {}, onRestartAllSessions = {}, onAttachRemote = {},
@@ -440,7 +444,7 @@ class ScreenGalleryTest {
         shot("server-dialog", "zmeneny-klic", dialogs) { ServerEditDialog(D.atlas, {}, {}, onPickKeyFile = {}, onDelete = {}) }
         shot("server-dialog", "ulozit-klic", listOf(phone), act = { click("Trust new key") }) { ServerEditDialog(D.atlas, {}, {}, onPickKeyFile = {}, onDelete = {}) }
         shot("host-key-banner", "nad-launcherem", dialogs) {
-            HostKeyBannerColumn({}) { Box(Modifier.weight(1f)) { Launcher(D.servers, D.sessions, D.activities, D.remotes, health = healthy) } }
+            HostKeyBannerColumn({}) { Box(Modifier.fillMaxSize()) { Launcher(D.servers, D.sessions, D.activities, D.remotes, health = healthy) } }
         }
         clearRefusals()
     }
@@ -543,7 +547,7 @@ class ScreenGalleryTest {
         ),
     )
 
-    private fun velin(answers: Answers, tabs: List<ClaudeSession>, act: Map<String, SessionActivity>, remotes: List<RemoteSession>, tab: VelinTab, f: JarvisFeed, offer: Boolean = false, loading: Boolean = false): @Composable () -> Unit {
+    private fun velin(answers: Answers, tabs: List<ClaudeSession>, act: Map<String, SessionActivity>, remotes: List<RemoteSession>, tab: VelinTab, f: JarvisFeed, offer: Boolean = false, loading: Boolean = false, voiceTasks: (@Composable () -> Unit)? = null): @Composable () -> Unit {
         val r = rig(answers = answers)
         r.show(tabs, act)
         GalleryRig.flow<JarvisFeed>(r.orch.jarvisAlerts.state).value = f
@@ -553,7 +557,7 @@ class ScreenGalleryTest {
         )
         val replies = VelinReplies(CoroutineScope(Dispatchers.Unconfined))
         return {
-            VelinScreen(tabs, remotes, loading, r.orch, tags(tabs), {}, {}, {}, {}, {}, onStartOffer = if (offer) ({ _ -> }) else null, onJarvis = {}, initialTab = tab, replies = replies)
+            VelinScreen(tabs, remotes, loading, r.orch, tags(tabs), {}, {}, {}, {}, {}, onStartOffer = if (offer) ({ _ -> }) else null, onJarvis = {}, initialTab = tab, replies = replies, voiceTasks = voiceTasks)
         }
     }
 
@@ -691,8 +695,9 @@ class ScreenGalleryTest {
     }
 
     /** The whole terminal screen with a drawn stand-in for the terminal itself. */
-    private fun terminal(tabs: List<ClaudeSession>, act: Map<String, SessionActivity>, active: Int, keys: MutableSharedFlow<AppShortcut>? = null, reconnect: Map<String, ReconnectInfo> = emptyMap(), login: LoginFlowState? = null, grid: GridLayout = GridLayout.ONE): @Composable () -> Unit = {
+    private fun terminal(tabs: List<ClaudeSession>, act: Map<String, SessionActivity>, active: Int, keys: MutableSharedFlow<AppShortcut>? = null, reconnect: Map<String, ReconnectInfo> = emptyMap(), login: LoginFlowState? = null, grid: GridLayout = GridLayout.ONE, chatOverlay: (@Composable () -> Unit)? = null, entries: List<com.clauderemote.session.transcript.TranscriptEntry> = emptyList()): @Composable () -> Unit = {
         TerminalScreen(
+            chatOverlay = chatOverlay, chatEndRoom = if (chatOverlay != null) voiceButtonRoom(null) else 0.dp, transcriptEntries = entries,
             tabs = tabs, activeTabId = tabs.getOrNull(active)?.id, appSettings = settings(), onTabSwitch = {}, onTabClose = {}, onSessionLongPress = {}, onUsage = {}, onNewTab = {}, onMenuOpen = {},
             onSendCommand = {}, onSwitchModel = {}, onSwitchEffort = {}, onSendEscape = {}, onReconnect = {}, onRestartClaude = {}, onRenameSession = { _, _ -> }, onAttachFile = { null }, onDownloadFile = { _, _ -> null },
             onSaveFile = { _, _ -> }, onFetchClaudeMd = { null }, onFetchCommands = { commands }, onAttachRemote = {}, remoteSessions = if (tabs.size > 1) D.remotes else emptyList(), contextPercent = 34, gitStatus = git, sessionUsagePercent = 42, weekUsagePercent = 91,
@@ -782,6 +787,102 @@ class ScreenGalleryTest {
                 "chyba" to { UpdateBanner(UpdateState(info, error = "Download failed: connection reset by peer while reading the release asset"), {}, {}) },
                 "instalátor otevřen" to { UpdateBanner(UpdateState(info).handedToInstaller(onAndroid = true), {}, {}) },
             )
+        }
+    }
+
+    // ---- the voice assistant ----------------------------------------------------------------------------------
+
+    private val voiceSizes = listOf(phone, phoneBig, narrow, desktop, phone.glass(), desktop.light())
+    private val voiceBasic = listOf(phone, phoneBig, desktop)
+
+    @Composable private fun VoiceOver(under: @Composable () -> Unit, phase: VoicePhase, sends: Map<String, VoiceSendState> = emptyMap(), undo: Long = 7_000) {
+        under()
+        VoicePanelFrame(dismissable = true, onDismiss = {}) {
+            VoicePanelBody(phase, sends, emptySet(), D.voiceTargets, { D.now }, { if (it.state == VoiceItemState.SAVED) undo else 0 }, NoVoiceActs, {}, {}, {}, {}, {}, {}, {})
+        }
+    }
+
+    private object NoVoiceActs : VoiceCardActs {
+        override fun undo(item: VoiceItem) {}
+        override fun change(item: VoiceItem, change: VoiceChange) {}
+        override fun discard(item: VoiceItem) {}
+        override fun send(item: VoiceItem, again: Boolean) {}
+        override fun markSent(item: VoiceItem) {}
+        override fun hasDraft(item: VoiceItem) = true
+        override fun draft(item: VoiceItem) {}
+        override fun look(session: String?) {}
+        override fun open(item: VoiceItem) {}
+        override fun sortAgain(dictationId: String) {}
+    }
+
+    @Test fun voicePanel() {
+        val launcher: @Composable () -> Unit = {
+            Launcher(D.servers, D.sessions, D.activities, D.remotes, health = healthy, voiceTasks = { VoiceTasksRow(D.voiceOverview, 1, D.now, {}) })
+        }
+        shot("hlas-tlacitko", "launcher", voiceSizes) {
+            launcher()
+            VoiceButton(null, {}, {}, {}, Modifier.padding(top = 64.dp), home = VOICE_BUTTON_LAUNCHER)
+        }
+        shot("hlas-tlacitko", "chat", voiceSizes.map { it.copy(look = it.look.copy(terminalView = CRTerminalView.Transcript)) }, content = terminal(D.sessions.take(1), emptyMap(), 0, entries = D.voiceChat, chatOverlay = { VoiceButton(null, {}, {}, {}, home = VOICE_BUTTON_CHAT) }))
+        fun panel(state: String, at: List<Size>, phase: VoicePhase, sends: Map<String, VoiceSendState> = emptyMap(), act: suspend Stage.() -> Unit = {}) =
+            shot("hlas-panel", state, at, act = act) { VoiceOver(launcher, phase, sends) }
+        panel("ceka-na-rec", voiceBasic, VoicePhase.Listening())
+        panel("posloucham", voiceSizes, VoicePhase.Listening(D.VOICE_SAID))
+        panel("posloucham-dlouhe", listOf(phone, narrow), VoicePhase.Listening(List(12) { D.VOICE_SAID }.joinToString(" ")))
+        panel("tridim", voiceBasic, VoicePhase.Sorting("d1", D.VOICE_SAID))
+        panel("tridim-dlouho", voiceBasic + narrow, VoicePhase.Sorting("d1", List(12) { D.VOICE_SAID }.joinToString(" "))) { frames(250) }
+        panel("karta", voiceSizes + phone.tall(1700), VoicePhase.Card(D.voiceCard))
+        panel("karta-cas", voiceBasic + narrow, VoicePhase.Card(D.voiceNoTime))
+        panel("karta-vyber-dne", voiceBasic + narrow, VoicePhase.Card(D.voiceNoTime)) { click("Vybrat…") }
+        panel("karta-session", voiceBasic + narrow, VoicePhase.Card(D.voiceNoSession))
+        panel("karta-jina-session", voiceBasic, VoicePhase.Card(D.voiceNoSession)) { click("Jiná…") }
+        panel("karta-druh", voiceBasic, VoicePhase.Card(D.voiceNoTime)) { click("Připomínka") }
+        panel("karta-upravit", voiceBasic, VoicePhase.Card(D.voiceMessage)) { click("Upravit") }
+        panel("karta-neodeslano", voiceSizes, VoicePhase.Card(D.voiceMessage), mapOf("m" to VoiceSendState.Refused("Session má ve vstupu rozepsaný text, neposláno.")))
+        panel("karta-nejiste", voiceSizes, VoicePhase.Card(D.voiceMessage), mapOf("m" to VoiceSendState.Unknown))
+        panel("karta-ve-vstupu", voiceBasic, VoicePhase.Card(D.voiceMessage), mapOf("m" to VoiceSendState.Typed))
+        panel("karta-odeslano", listOf(phone), VoicePhase.Card(D.voiceMessage), mapOf("m" to VoiceSendState.Sent))
+        panel("karta-nezarazeno", voiceBasic, VoicePhase.Card(D.voiceUnsorted))
+        panel("karta-dialog", voiceBasic, VoicePhase.Card(D.voiceBlocked))
+        panel("karta-otevrit", listOf(phone), VoicePhase.Card(D.voiceOpen))
+        panel("bez-spojeni", voiceBasic, VoicePhase.Problem("Server neodpověděl. Diktát zůstal uložený v zařízení.", D.VOICE_SAID, queued = true, id = "d1"))
+        panel("chybi-cr-voice", listOf(phone, desktop), VoicePhase.Problem("Na serveru chybí cr-voice. Diktát zůstal uložený v zařízení.", D.VOICE_SAID, queued = true, id = "d1"))
+        panel("neulozeno", listOf(phone), VoicePhase.Problem("Do zařízení nejde zapisovat.", D.VOICE_SAID))
+        panel("bez-mikrofonu", listOf(phone), VoicePhase.Problem("Aplikace nemá povolený mikrofon."))
+    }
+
+    @Test fun voiceTasks() {
+        val dir = java.nio.file.Files.createTempDirectory("cr-shots-voice").toFile()
+        val scope = CoroutineScope(Dispatchers.Default)
+        try {
+            fun assistant(name: String, fill: Boolean = true, server: Boolean = true, on: Boolean = true) = FakeVoiceLink { D.now }.let { link ->
+                if (fill) {
+                    link.todos += D.voiceOverview.todos; link.reminders += D.voiceOverview.reminders; link.notes += D.voiceOverview.notes
+                    D.voiceOverview.inbox.forEach { link.dictations[it.id] = it }
+                }
+                link.server = server; link.enabled = on
+                val queue = VoiceQueue(java.io.File(dir, name))
+                // one the server has not got: it refuses every submit
+                if (fill) { queue.put(PendingDictation("p1", "poznámka z tramvaje: zjistit, jestli jde pronajmout sál i na neděli", D.now - 25 * 60_000)); link.whileRunning = { if (it == "submit") awaitCancellation() } }
+                VoiceAssistant(scope, link, queue, clock = { D.now })
+            }
+            fun screen(a: VoiceAssistant, tab: VoiceTab): @Composable () -> Unit = { VoiceTasksScreen(a, D.voiceTargets, {}, {}, {}, start = tab, clock = { D.now }) }
+            val full = assistant("full")
+            shot("hlas-ukoly", "dnes", voiceSizes, settle = 40, content = screen(full, VoiceTab.TODAY))
+            shot("hlas-ukoly", "ukoly", voiceSizes, settle = 40, content = screen(full, VoiceTab.TODOS))
+            shot("hlas-ukoly", "schranka", voiceSizes, settle = 40, content = screen(full, VoiceTab.INBOX))
+            shot("hlas-ukoly", "poznamky", voiceSizes, settle = 40, content = screen(full, VoiceTab.NOTES))
+            shot("hlas-ukoly", "nabidka", listOf(phone, desktop), settle = 40, act = { click("Další možnosti") }, content = screen(full, VoiceTab.TODAY))
+            shot("hlas-ukoly", "predat", voiceBasic + narrow, settle = 40, act = { click("Další možnosti"); click("Předat session…"); click("korvetta") }, content = screen(full, VoiceTab.TODAY))
+            shot("hlas-ukoly", "zahodit", listOf(phone), settle = 40, act = { click("Zahodit") }, content = screen(full, VoiceTab.INBOX))
+            shot("hlas-ukoly", "termin", listOf(phone, desktop), settle = 40, act = { click("Termín") }, content = screen(full, VoiceTab.TODOS))
+            shot("hlas-ukoly", "prazdne", listOf(phone, desktop), settle = 40, content = screen(assistant("empty", fill = false), VoiceTab.TODAY))
+            shot("hlas-ukoly", "bez-spojeni", listOf(phone, phoneBig), settle = 40, content = screen(assistant("off-line", fill = false, server = false), VoiceTab.TODAY))
+            shot("hlas-ukoly", "vypnuto", listOf(phone), settle = 40, content = screen(assistant("off", fill = false, on = false), VoiceTab.TODAY))
+            shot("hlas-velin", "prehled", listOf(phone, desktop), content = velin(Answers.OK, D.sessions, D.activities, D.remotes, VelinTab.PREHLED, feed, voiceTasks = { VoiceTasksRow(D.voiceOverview, 1, D.now, {}) }))
+        } finally {
+            com.clauderemote.testsupport.cancelAndWait(scope)
+            com.clauderemote.testsupport.safeDeleteTree(dir)
         }
     }
 }

@@ -51,7 +51,7 @@ class ParsingTest(unittest.TestCase):
 
     def test_undated_head_is_dropped(self):
         text = self.HEAD + batch("--- flush 2026-10-31 17:16:38 +0100 ---",
-                                 "17:16:07.964 D/CloudflareProxy: WebSocket connected to ssh.hanaktech.org",
+                                 "17:16:07.964 D/CloudflareProxy: WebSocket connected to ssh.example.com",
                                  "17:16:08.100 " + CF_POLL)
         events, stats = X.parse_log_text(text)
         self.assertEqual(stats["undated_lines"], 4)
@@ -84,7 +84,7 @@ class ParsingTest(unittest.TestCase):
         # REAL android log shape (line 12894): the requeue left a stack line without its newline, so the next
         # flush header is glued to it; the old reading took 19:09 lines for a "header older than its lines" case.
         text = (batch("--- flush 2026-10-31 18:49:11 +0100 ---",
-                      "18:48:40.899 D/SessionOrchestrator: Connecting via Eternal Terminal to server (ssh.hanaktech.org)",
+                      "18:48:40.899 D/SessionOrchestrator: Connecting via Eternal Terminal to server (ssh.example.com)",
                       "    at com.clauderemote.session.SessionOrchestrator$connectEt$1.invokeSuspend(SessionOrchestrator.kt:16)",
                       "    at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(Co")[:-1] +
                 "--- flush 2026-10-31 19:10:48 +0100 ---\n"
@@ -218,9 +218,9 @@ class MetricsTest(unittest.TestCase):
             "18:46:48.140 D/Network: Reconnect sweep (onResume): 34 dead tab(s)",
             "18:46:48.143 D/Network: Default network available, checking for dead sessions",
             "18:46:48.144 D/Network: Reconnect sweep already running, skipping (onAvailable)",
-            "18:46:48.873 D/ServerTransportPool: New transport to ssh.hanaktech.org:22 (1 in pool)",
-            "18:46:50.146 D/ServerTransportPool: New transport to ssh.hanaktech.org:22 (2 in pool)",
-            "18:46:51.163 D/ServerTransportPool: New transport to ssh.hanaktech.org:22 (3 in pool)",
+            "18:46:48.873 D/ServerTransportPool: New transport to ssh.example.com:22 (1 in pool)",
+            "18:46:50.146 D/ServerTransportPool: New transport to ssh.example.com:22 (2 in pool)",
+            "18:46:51.163 D/ServerTransportPool: New transport to ssh.example.com:22 (3 in pool)",
             "18:46:51.608 D/SessionOrchestrator: Reconnected: " + SID[0],
             "18:46:51.705 D/SessionOrchestrator: Reconnected: " + SID[1],
             "18:46:51.706 D/SessionOrchestrator: Auto-reconnect succeeded for " + SID[1],  # same tab: counted once
@@ -318,10 +318,10 @@ class MetricsTest(unittest.TestCase):
 
     def test_m7_ts_death_rate(self):
         text = batch("--- flush 2026-11-01 08:00:00 +0100 ---",
-                     "07:00:50.634 D/SessionOrchestrator: Transport for server: TAILSCALE -> 192.168.1.7 (cf=false)",
+                     "07:00:50.634 D/SessionOrchestrator: Transport for server: TAILSCALE -> 192.0.2.7 (cf=false)",
                      "07:00:55.586 D/SessionOrchestrator: Tailscale transport died 4355ms after connect for " + SID[0],
-                     "07:10:50.634 D/SessionOrchestrator: Transport for server: TAILSCALE -> 192.168.1.7 (cf=false)",
-                     "07:20:50.634 D/SessionOrchestrator: Transport for server: TAILSCALE -> 192.168.1.7 (cf=false)",
+                     "07:10:50.634 D/SessionOrchestrator: Transport for server: TAILSCALE -> 192.0.2.7 (cf=false)",
+                     "07:20:50.634 D/SessionOrchestrator: Transport for server: TAILSCALE -> 192.0.2.7 (cf=false)",
                      "07:30:00.000 D/SessionOrchestrator: Tailscale transport died 91000ms after connect for " + SID[0])
         d = metrics(text)[0]["2026-11-01"]["M7"]
         # dávka B: the old per-tab-line ratio keeps its value under its new name; death_rate is TS transport deaths /
@@ -333,8 +333,8 @@ class MetricsTest(unittest.TestCase):
         # B2 (dávka B): one shared transport dying 650 ms after connect is logged once PER TAB (8 lines in the
         # same ms, cf. 11:00:28 in android-706cbd7b.log); the rate must count that as one death of one transport.
         # Derived fixture: the real lines with the 8 session ids anonymised and one "New transport" line added.
-        conn = "07:00:00.000 D/SessionOrchestrator: Transport for server: TAILSCALE -> 192.168.1.7 (cf=false) route=lan"
-        new = "07:00:00.050 D/ServerTransportPool: New transport to 192.168.1.7:22 role=shell route=lan (1 in pool)"
+        conn = "07:00:00.000 D/SessionOrchestrator: Transport for server: TAILSCALE -> 192.0.2.7 (cf=false) route=lan"
+        new = "07:00:00.050 D/ServerTransportPool: New transport to 192.0.2.7:22 role=shell route=lan (1 in pool)"
         died = lambda sid: "07:00:00.700 D/SessionOrchestrator: Tailscale transport died 650ms after connect for " + sid
         d = metrics(batch("--- flush 2026-11-01 08:00:00 +0100 ---", conn, new, *[died(SID[i]) for i in range(8)]))[0]["2026-11-01"]["M7"]
         # review B-1: exact values, not "<= 1.0" (that held for any wave window and any denominator)
@@ -342,8 +342,8 @@ class MetricsTest(unittest.TestCase):
 
     M7_HDR = "--- flush 2026-11-01 08:00:00 +0100 ---"
     # V13 (dávka B, kolo 3): the denominator is the transports to a TAILSCALE endpoint, known from the resolver's decision line
-    M7_TS = "07:00:00.000 D/SessionOrchestrator: Transport for box: TAILSCALE -> 192.168.1.7 (cf=false) route=lan"
-    M7_NEW = "07:00:00.050 D/ServerTransportPool: New transport to 192.168.1.7:22 role=%s route=lan (1 in pool)"
+    M7_TS = "07:00:00.000 D/SessionOrchestrator: Transport for box: TAILSCALE -> 192.0.2.7 (cf=false) route=lan"
+    M7_NEW = "07:00:00.050 D/ServerTransportPool: New transport to 192.0.2.7:22 role=%s route=lan (1 in pool)"
 
     @staticmethod
     def m7_died(t, sid, server=None, transport=None):
@@ -430,12 +430,12 @@ class MetricsTest(unittest.TestCase):
         # counted as waves: the real phone log gives 2026-11-03 = 218/18 = 12.1.  The numerator now counts only deaths
         # that come after a "New transport ... role=" line (the same log generation as the denominator).  Derived
         # fixture: the line shapes of android-706cbd7b.log, numbers made small.
-        ts = "09:00:00.000 D/SessionOrchestrator: Transport for box: TAILSCALE -> 192.168.1.7 (cf=false)"
-        old_new = "09:00:00.%03d D/ServerTransportPool: New transport to 192.168.1.7:22 (%d in pool)"
+        ts = "09:00:00.000 D/SessionOrchestrator: Transport for box: TAILSCALE -> 192.0.2.7 (cf=false)"
+        old_new = "09:00:00.%03d D/ServerTransportPool: New transport to 192.0.2.7:22 (%d in pool)"
         old_died = "09:%02d:00.000 D/SessionOrchestrator: Tailscale transport died 650ms after connect for %s"
         morning = batch("--- flush 2026-11-03 10:00:00 +0100 ---", ts, old_new % (50, 1), old_new % (60, 2),
                         *[old_died % (i + 1, SID[i]) for i in range(6)])
-        new_new = "15:00:00.%03d D/ServerTransportPool: New transport to 192.168.1.7:22 role=shell route=lan (%d in pool)"
+        new_new = "15:00:00.%03d D/ServerTransportPool: New transport to 192.0.2.7:22 role=shell route=lan (%d in pool)"
         afternoon = batch("--- flush 2026-11-03 16:00:00 +0100 ---", ts.replace("09:", "15:", 1), new_new % (50, 1), new_new % (60, 2),
                           "15:00:01.000 D/SessionOrchestrator: Tailscale transport died 650ms after connect for %s on box transport=1a2b3c" % SID[7])
         d = metrics(morning + afternoon)[0]["2026-11-03"]["M7"]
@@ -557,7 +557,7 @@ class MetricsBoundaryTest(unittest.TestCase):
             self.assertEqual(metrics(text)[0]["2026-11-01"]["M13"]["n"], n, t)
 
     def test_m7_boundary_30s_and_route_field(self):
-        conn = "07:00:00.000 D/SessionOrchestrator: Transport for server: TAILSCALE -> 192.168.1.7 (cf=false)"
+        conn = "07:00:00.000 D/SessionOrchestrator: Transport for server: TAILSCALE -> 192.0.2.7 (cf=false)"
         died = lambda ms: "07:00:%02d.000 D/SessionOrchestrator: Tailscale transport died %dms after connect for %s" % (ms // 1000 % 60, ms, SID[0])
         d = metrics(batch("--- flush 2026-11-01 08:00:00 +0100 ---", conn, died(30000), died(30001)))[0]["2026-11-01"]["M7"]
         self.assertEqual((d["deaths"], d["deaths_le_30s"]), (2, 1))
@@ -570,7 +570,7 @@ class MetricsBoundaryTest(unittest.TestCase):
 
     def test_m7_a_late_decision_line_is_no_connect(self):
         # Q0a: "[late]" says a probe answered after the connects went elsewhere; nothing connected with it
-        late = "07:00:00.000 D/SessionOrchestrator: Transport for box: TAILSCALE -> 192.168.1.7 (cf=false) route=lan"
+        late = "07:00:00.000 D/SessionOrchestrator: Transport for box: TAILSCALE -> 192.0.2.7 (cf=false) route=lan"
         d = metrics(batch("--- flush 2026-11-01 08:00:00 +0100 ---", late, late + " [late]"))[0]["2026-11-01"]["M7"]
         self.assertEqual((d["ts_connects"], d["ts_connects_lan"]), (1, 1))
 
@@ -681,11 +681,11 @@ class ForgetTest(unittest.TestCase):
         # REAL android lines (2026-11-02 14:12:45): a different wording than "missing, tombstoned"
         text = batch("--- flush 2026-11-02 14:34:00 +0100 ---",
                      "14:12:45.686 D/SessionOrchestrator: Tmux 'claude-server-claude-remote-yolo--issues' tombstoned and gone — closed on another device, forgetting locally",
-                     "14:12:45.950 D/SessionOrchestrator: Tmux 'claude-server-kontexta-yolo--qdrant' tombstoned and gone — closed on another device, forgetting locally",
+                     "14:12:45.950 D/SessionOrchestrator: Tmux 'claude-server-korvetta-yolo--qdrant' tombstoned and gone — closed on another device, forgetting locally",
                      "14:33:34.899 D/SessionOrchestrator: Tmux 'claude-server-claude-remote-yolo--issues' missing, tombstoned — closed on another device, forgetting locally")
         events, _ = X.parse_log_text(text)
         fg = X.client_forgets(events, {"2026-11-02"})
-        self.assertEqual([f[2] for f in fg], ["claude-server-claude-remote-yolo--issues", "claude-server-kontexta-yolo--qdrant",
+        self.assertEqual([f[2] for f in fg], ["claude-server-claude-remote-yolo--issues", "claude-server-korvetta-yolo--qdrant",
                                               "claude-server-claude-remote-yolo--issues"])
 
     def test_forgetting_locally_and_aborted_at_the_same_moment_are_one_forget(self):
@@ -785,7 +785,8 @@ class SnapshotTest(unittest.TestCase):
                 f.write("[2026-11-01T08:00:00Z] drift: REFUSING 5 tombstones\n[2026-11-01T08:00:01Z] drift: self-heal — x\n")
             with open(os.path.join(srv, "forget.log"), "w") as f:
                 f.write(FORGET)
-            env = dict(os.environ, RELAY_LOGS_DIR=logs, RELAY_SERVER_DIR=srv)
+            # TMUX_TMPDIR: the canary line asks tmux for its server pid, here never the live one
+            env = dict(os.environ, RELAY_LOGS_DIR=logs, RELAY_SERVER_DIR=srv, TMUX_TMPDIR=tmp)
             for _ in range(2):  # second run: dedup, one more canary line
                 r = subprocess.run(["bash", os.path.join(here, "snapshot.sh"), root], env=env,
                                    capture_output=True, text=True, timeout=60)

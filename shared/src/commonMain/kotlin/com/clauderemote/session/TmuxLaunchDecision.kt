@@ -88,7 +88,7 @@ internal object TmuxPeerLiveness {
  * client, which then exits — but the SSH shell underneath survives, so the app
  * sees no connection loss, `onConnectionLost` never fires, and nothing runs the
  * closed-elsewhere check. The tab kept looking healthy while showing a bare
- * `lucas@Debian:~$` prompt, sometimes for hours, and tapping it just sat there.
+ * `user@Debian:~$` prompt, sometimes for hours, and tapping it just sat there.
  *
  * The marker alone is NOT proof — a session's own output can contain the
  * literal text — so the caller must confirm with a `tmux has-session` probe and

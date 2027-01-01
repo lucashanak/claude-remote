@@ -301,9 +301,9 @@ func (s *Server) tmuxPid() (int64, bool) {
 	return 0, false
 }
 
-// offeredAll is offered plus rpc.exec, in.once and term.pty when their handlers are linked in, in ProductFeats order.
+// offeredAll is offered plus rpc.exec with rpc.cmd, in.once and term.pty with term.see when their handlers are linked in, in ProductFeats order.
 func offeredAll(ss []Stream, rpc, input, term bool) []string {
-	have := map[string]bool{"rpc.exec": rpc, crp.FeatInOnce: input, crp.FeatTermPty: term}
+	have := map[string]bool{"rpc.exec": rpc, crp.FeatRpcCmd: rpc, crp.FeatInOnce: input, crp.FeatTermPty: term, crp.FeatTermSee: term}
 	for _, f := range offered(ss) {
 		have[f] = true
 	}

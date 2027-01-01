@@ -35,8 +35,8 @@ FIX = os.path.join(HERE, "fixtures")
 LIMIT_MS = 1796611861827  # 2026-12-07T02:51:01.827Z, the rate_limit line of crd-b1b
 TARGET_SID = f"{200:08x}-0000-4000-8000-000000000000"
 OTHER_SID = f"{300:08x}-0000-4000-8000-000000000000"
-KONTEXTA = "lukas-kontexta-cz"
-PERSONAL = "hanakl@nekrachni.cz"
+KORVETTA = "libor-korvetta-xx"
+PERSONAL = "havell@nordlicht.xx"
 
 
 def fixture_lines(name):
@@ -49,7 +49,7 @@ def fixture_lines(name):
 class ContractTest(unittest.TestCase):
     def test_request_is_the_golden_file_byte_for_byte(self):
         req = JS.build_request("sw-20261207T071000-3f9a", 1796627400000, "claude-server-claude-remote-yolo--crd-b1b",
-                               "573641f8-f3de-48dc-9a85-51df9bceeb9f", "default", KONTEXTA,
+                               "aa000001-0000-4000-8000-000000000001", "default", KORVETTA,
                                "účet výchozí stojí na limitu", "x-20261207T070958-1a2b")
         with open(os.path.join(FIX, "session-switch", "request.json"), encoding="utf-8") as f:
             self.assertEqual(JS.request_text(req), f.read())
@@ -97,7 +97,7 @@ class ContractTest(unittest.TestCase):
         old = os.umask(0o022)
         try:
             with JS.lock(env):
-                JS.write_request(env, JS.build_request(JS.new_id(T0), T0, TARGET, TARGET_SID, "default", KONTEXTA,
+                JS.write_request(env, JS.build_request(JS.new_id(T0), T0, TARGET, TARGET_SID, "default", KORVETTA,
                                                        "x", "x-20261207T070958-1a2b"))
         finally:
             os.umask(old)
@@ -153,7 +153,7 @@ class AutoContinueTest(unittest.TestCase):
 class PickTest(TO.Base):
     def setUp(self):
         super().setUp()
-        self.login("lukashanak@kontexta.cz")
+        self.login("liborhavel@korvetta.xx")
         self.usage = {}
 
     def u(self, slug, five, seven, reset, age=60, scoped=None):
@@ -165,33 +165,33 @@ class PickTest(TO.Base):
                                       self.usage, jarvis, set(personal))
 
     def test_nearest_weekly_reset_first(self):
-        self.u(KONTEXTA, 10, 60, "2026-11-09T11:00:00+00:00")
-        self.u("lukashanak@kontexta.cz", 10, 20, "2026-11-08T11:00:00+00:00")
-        self.assertEqual(self.pick()["account"], "lukashanak@kontexta.cz")
+        self.u(KORVETTA, 10, 60, "2026-11-09T11:00:00+00:00")
+        self.u("liborhavel@korvetta.xx", 10, 20, "2026-11-08T11:00:00+00:00")
+        self.assertEqual(self.pick()["account"], "liborhavel@korvetta.xx")
 
     def test_thresholds_80_5h_and_90_week(self):
-        self.u(KONTEXTA, 80, 10, "2026-11-08T11:00:00+00:00")
-        self.u("lukashanak@kontexta.cz", 10, 90, "2026-11-08T12:00:00+00:00")
+        self.u(KORVETTA, 80, 10, "2026-11-08T11:00:00+00:00")
+        self.u("liborhavel@korvetta.xx", 10, 90, "2026-11-08T12:00:00+00:00")
         self.u(PERSONAL, 79, 89, "2026-11-09T00:00:00+00:00")
         p = self.pick()
         self.assertEqual(p["account"], PERSONAL)
         rows = {r["slug"]: r for r in p["rows"]}
-        self.assertEqual(rows[KONTEXTA]["grp"], 3)
-        self.assertEqual(rows["lukashanak@kontexta.cz"]["grp"], 3)
+        self.assertEqual(rows[KORVETTA]["grp"], 3)
+        self.assertEqual(rows["liborhavel@korvetta.xx"]["grp"], 3)
 
     def test_the_session_models_scoped_week_counts(self):
-        self.u(KONTEXTA, 10, 50, "2026-11-08T11:00:00+00:00", scoped={"opus": 91})
-        self.u("lukashanak@kontexta.cz", 10, 60, "2026-11-09T11:00:00+00:00")
-        self.assertEqual(self.pick(model="opus")["account"], "lukashanak@kontexta.cz")
-        self.assertEqual(self.pick(model="sonnet")["account"], KONTEXTA)
+        self.u(KORVETTA, 10, 50, "2026-11-08T11:00:00+00:00", scoped={"opus": 91})
+        self.u("liborhavel@korvetta.xx", 10, 60, "2026-11-09T11:00:00+00:00")
+        self.assertEqual(self.pick(model="opus")["account"], "liborhavel@korvetta.xx")
+        self.assertEqual(self.pick(model="sonnet")["account"], KORVETTA)
 
     def test_personal_last_and_never_at_once(self):
         self.u(PERSONAL, 1, 1, "2026-11-08T11:00:00+00:00")
-        self.u(KONTEXTA, 10, 60, "2026-11-10T11:00:00+00:00")
+        self.u(KORVETTA, 10, 60, "2026-11-10T11:00:00+00:00")
         p = self.pick(personal=[PERSONAL])
-        self.assertEqual(p["account"], KONTEXTA)
-        self.u(KONTEXTA, 90, 95, "2026-11-10T11:00:00+00:00")
-        self.u("lukashanak@kontexta.cz", 90, 95, "2026-11-10T11:00:00+00:00")
+        self.assertEqual(p["account"], KORVETTA)
+        self.u(KORVETTA, 90, 95, "2026-11-10T11:00:00+00:00")
+        self.u("liborhavel@korvetta.xx", 90, 95, "2026-11-10T11:00:00+00:00")
         p = self.pick(personal=[PERSONAL])
         self.assertEqual(p["account"], PERSONAL)
         self.assertIn("osobní účet", p["hned"])
@@ -200,70 +200,70 @@ class PickTest(TO.Base):
         import datetime
         today = datetime.datetime.fromtimestamp(self.fx.clock.ms / 1000, datetime.timezone.utc).strftime("%Y-%m-%d")
         self.u(PERSONAL, 1, 1, today + "T20:00:00+00:00")
-        self.u(KONTEXTA, 10, 60, "2026-12-30T11:00:00+00:00")
+        self.u(KORVETTA, 10, 60, "2026-12-30T11:00:00+00:00")
         p = self.pick(personal=[PERSONAL])
         self.assertEqual(p["account"], PERSONAL)
         self.assertIn("osobní účet", p["hned"])  # normal order, still never at once
 
     def test_without_data_after_data_and_never_at_once(self):
-        self.u(KONTEXTA, 10, 60, "2026-11-10T11:00:00+00:00")
+        self.u(KORVETTA, 10, 60, "2026-11-10T11:00:00+00:00")
         p = self.pick()
-        self.assertEqual(p["account"], KONTEXTA)
+        self.assertEqual(p["account"], KORVETTA)
         self.assertEqual(p["hned"], [])
         self.usage = {}
         p = self.pick()
         self.assertIn("čerpání účtu neznám", p["hned"])
 
     def test_stale_data_only_a_proposal(self):
-        self.u(KONTEXTA, 10, 60, "2026-11-10T11:00:00+00:00", age=20 * 60)
+        self.u(KORVETTA, 10, 60, "2026-11-10T11:00:00+00:00", age=20 * 60)
         p = self.pick()
-        self.assertEqual(p["account"], KONTEXTA)
+        self.assertEqual(p["account"], KORVETTA)
         self.assertIn("čerpání účtu je starší než 15 minut", p["hned"])
 
     def test_jarvis_account_after_the_others_and_never_at_once(self):
-        self.u(KONTEXTA, 10, 60, "2026-11-08T11:00:00+00:00")
-        self.u("lukashanak@kontexta.cz", 10, 60, "2026-11-09T11:00:00+00:00")
-        p = self.pick(jarvis=KONTEXTA)
-        self.assertEqual(p["account"], "lukashanak@kontexta.cz")
-        self.u("lukashanak@kontexta.cz", 95, 95, "2026-11-09T11:00:00+00:00")
-        p = self.pick(jarvis=KONTEXTA)
-        self.assertEqual(p["account"], KONTEXTA)
+        self.u(KORVETTA, 10, 60, "2026-11-08T11:00:00+00:00")
+        self.u("liborhavel@korvetta.xx", 10, 60, "2026-11-09T11:00:00+00:00")
+        p = self.pick(jarvis=KORVETTA)
+        self.assertEqual(p["account"], "liborhavel@korvetta.xx")
+        self.u("liborhavel@korvetta.xx", 95, 95, "2026-11-09T11:00:00+00:00")
+        p = self.pick(jarvis=KORVETTA)
+        self.assertEqual(p["account"], KORVETTA)
         self.assertIn("na tomhle účtu běžím já", p["hned"])
 
     def test_only_the_folder_policy_and_never_the_current(self):
-        self.u(KONTEXTA, 10, 60, "2026-11-10T11:00:00+00:00")
+        self.u(KORVETTA, 10, 60, "2026-11-10T11:00:00+00:00")
         self.u(PERSONAL, 10, 10, "2026-11-08T11:00:00+00:00")
         self.u("default", 10, 10, "2026-11-08T11:00:00+00:00")
-        p = self.pick(current=KONTEXTA, folder=self.proj["kontexta"])
+        p = self.pick(current=KORVETTA, folder=self.proj["korvetta"])
         self.assertEqual([r["slug"] for r in p["rows"]], [PERSONAL])
         p = self.pick(current="default")
         self.assertNotIn("default", [r["slug"] for r in p["rows"]])
 
     def test_not_logged_in_never(self):
-        os.unlink(os.path.join(self.fx.cr, "accounts", KONTEXTA, ".credentials.json"))
-        self.u(KONTEXTA, 10, 10, "2026-11-08T11:00:00+00:00")
+        os.unlink(os.path.join(self.fx.cr, "accounts", KORVETTA, ".credentials.json"))
+        self.u(KORVETTA, 10, 10, "2026-11-08T11:00:00+00:00")
         p = self.pick()
-        self.assertNotEqual(p["account"], KONTEXTA)
+        self.assertNotEqual(p["account"], KORVETTA)
 
 
 # ---------------------------------------------------------------------------------------------------------- CLI
 
 class Base(TO.Base):
     """TARGET (claude 200 in %2) stands on the limit of the default account since the real crd-b1b lines; the clock
-    is 20 min after that hit. Accounts: lukas-kontexta-cz (fresh, 20 % 5 h / 50 % week), hanakl personal."""
+    is 20 min after that hit. Accounts: libor-korvetta-xx (fresh, 20 % 5 h / 50 % week), havell personal."""
 
     def setUp(self):
         super().setUp()
         fx = self.fx
         fx.clock.ms = LIMIT_MS + 20 * 60 * 1000
-        fx.usage(KONTEXTA, 20, 50)
+        fx.usage(KORVETTA, 20, 50)
         fx.usage(PERSONAL, 10, 30)
         with open(os.path.join(fx.state, JO.PERSONAL_FILE), "w") as f:
             f.write("# osobní\n" + PERSONAL + "\n")
         self.tr = fx.transcript("/home/u/proj", TARGET_SID,
                                 [user("pracuj", ts="2026-12-07T02:40:00Z")] + fixture_lines("limit-2.1.337.jsonl"))
         fx.environs[200] = {"PATH": "/usr/bin"}  # no CLAUDE_CONFIG_DIR: the default login
-        fx.environs[300] = {"CLAUDE_CONFIG_DIR": os.path.join(fx.cr, "accounts", KONTEXTA)}
+        fx.environs[300] = {"CLAUDE_CONFIG_DIR": os.path.join(fx.cr, "accounts", KORVETTA)}
         fx.cmdlines[200] = ["claude", "--dangerously-skip-permissions", "--model", "opus", "--resume", TARGET_SID]
         self.resp("facts." + TARGET, TO.facts(event=("work", 99999, 0)))
         self.resp("facts." + OTHER, TO.facts(event=("stop", 99999, 0)))
@@ -321,7 +321,7 @@ class SwitchCliTest(Base):
         reqs = list(self.requests().values())
         self.assertEqual(len(reqs), 1)
         r = reqs[0]
-        self.assertEqual((r["tmux"], r["claudeSessionId"], r["from"], r["to"]), (TARGET, TARGET_SID, "default", KONTEXTA))
+        self.assertEqual((r["tmux"], r["claudeSessionId"], r["from"], r["to"]), (TARGET, TARGET_SID, "default", KORVETTA))
         self.assertEqual(r["expires"] - r["at"], JS.REQUEST_TTL_MS)
         # A2: the ops id is in the ledger as an approved / started action BEFORE the file (the app's grep -F)
         led = self.ledger()
@@ -345,7 +345,7 @@ class SwitchCliTest(Base):
         self.assertEqual(self.requests(), {})
         p = [r for r in self.ops.all() if r["kind"] == "switch"][0]
         self.assertEqual(p["state"], "proposed")
-        self.assertIn(f"Přesunu {J.short_name(TARGET)} na účet lukas-kontexta (50 % týdne).", p["title"])
+        self.assertIn(f"Přesunu {J.short_name(TARGET)} na účet libor-korvetta (50 % týdne).", p["title"])
         self.assertIn(p["title"], out)
 
     def test_yes_counts_only_after_the_sentence_word_for_word(self):
@@ -396,7 +396,7 @@ class SwitchCliTest(Base):
         self.assertEqual(rc, 2)
         self.assertIn("sám sebe nepřesouvám", err)
         os.makedirs(self.fx.home, exist_ok=True)
-        rc, _, err = self.switch("claude-server-kontexta-deploy-yolo")
+        rc, _, err = self.switch("claude-server-korvetta-deploy-yolo")
         self.assertEqual(rc, 2)
 
     def test_i7_name_refused(self):
@@ -470,15 +470,15 @@ class SwitchCliTest(Base):
         rc, _, err = self.switch(TARGET)
         self.assertEqual(rc, 2)
         self.assertIn("nezjistím", err)
-        self.fx.environs[200] = {"CLAUDE_CONFIG_DIR": os.path.join(self.fx.cr, "accounts", KONTEXTA) + "/"}
-        rc, _, err = self.switch(TARGET, "--to", KONTEXTA)
+        self.fx.environs[200] = {"CLAUDE_CONFIG_DIR": os.path.join(self.fx.cr, "accounts", KORVETTA) + "/"}
+        rc, _, err = self.switch(TARGET, "--to", KORVETTA)
         self.assertEqual(rc, 2)
         self.assertIn("už běží na účtu", err)
 
     def test_real_account_is_the_process_not_the_manifest(self):
-        # the manifest says kontexta; the process runs on default: the target kontexta is allowed
-        self.fx.write_manifest([{"tmuxSessionName": TARGET, "accountSlug": KONTEXTA, "folder": "/home/u/proj"}])
-        rc, out, err = self.switch(TARGET, "--to", KONTEXTA)
+        # the manifest says korvetta; the process runs on default: the target korvetta is allowed
+        self.fx.write_manifest([{"tmuxSessionName": TARGET, "accountSlug": KORVETTA, "folder": "/home/u/proj"}])
+        rc, out, err = self.switch(TARGET, "--to", KORVETTA)
         self.assertEqual(rc, 0, err)
         self.assertEqual(list(self.requests().values())[0]["from"], "default")
 
@@ -486,8 +486,8 @@ class SwitchCliTest(Base):
         rc, _, err = self.switch(TARGET, "--to", "nikdo")
         self.assertEqual(rc, 2)
         self.assertIn("neznám", err)
-        self.fx.usage(KONTEXTA, 85, 50)
-        rc, _, err = self.switch(TARGET, "--to", KONTEXTA)
+        self.fx.usage(KORVETTA, 85, 50)
+        rc, _, err = self.switch(TARGET, "--to", KORVETTA)
         self.assertEqual(rc, 2)
         self.assertIn("5 h", err)
 
@@ -499,10 +499,10 @@ class SwitchCliTest(Base):
         self.assertEqual(self.requests(), {})
 
     def test_outside_the_folder_policy_is_a_proposal(self):
-        self.fx.cwds[200] = self.proj["kontexta"]
+        self.fx.cwds[200] = self.proj["korvetta"]
         rc, out, err = self.switch(TARGET, "--to", "default")
         self.assertEqual(rc, 2)  # it runs there already
-        self.fx.environs[200] = {"CLAUDE_CONFIG_DIR": os.path.join(self.fx.cr, "accounts", KONTEXTA)}
+        self.fx.environs[200] = {"CLAUDE_CONFIG_DIR": os.path.join(self.fx.cr, "accounts", KORVETTA)}
         self.fx.usage("default", 10, 10)
         rc, out, err = self.switch(TARGET, "--to", "default")
         self.assertEqual(rc, 0, err)
@@ -529,7 +529,7 @@ class SwitchCliTest(Base):
         self.assertEqual(rc, 2)
         self.assertIn("před méně než 2 hodinami", err)
         self.fx.clock.advance(2 * 3600 + 1)
-        self.fx.usage(KONTEXTA, 20, 50)
+        self.fx.usage(KORVETTA, 20, 50)
         self.prompt_says(switch=True, named=[TARGET])
         self.assertEqual(self.switch(TARGET)[0], 0)
 
@@ -542,7 +542,7 @@ class SwitchCliTest(Base):
 
     def test_relapse_after_a_switch(self):
         self.fx.clock.ms = LIMIT_MS + 40 * 60 * 1000
-        self.fx.usage(KONTEXTA, 20, 50)
+        self.fx.usage(KORVETTA, 20, 50)
         self.prompt_says(switch=True, named=[TARGET])
         with self.ops.lock():
             self.ops.log("switch-request", sw="sw-20261207T020000-aaaa", name=TARGET)
@@ -555,7 +555,7 @@ class SwitchCliTest(Base):
         self.assertIn("hned po přesunu", err)
 
     def test_stand_in_session_of_prepni_ucet(self):
-        stand = TARGET + "--u-kontexta"
+        stand = TARGET + "--u-korvetta"
         self.fx.session(stand, 500, "%5", pane_pid=499)
         self.tm.add(TO.TM.Pane(stand, "%5", 499, 500))
         rc, _, err = self.switch(TARGET)
@@ -723,7 +723,7 @@ class WakeTest(Base):
 
     def test_not_before_ten_minutes(self):
         self.fx.clock.ms = LIMIT_MS + 5 * 60 * 1000
-        self.fx.usage(KONTEXTA, 20, 50)
+        self.fx.usage(KORVETTA, 20, 50)
         wid = self.wake()
         self.assertNotIn("switch-account", self.digest(wid))
 
@@ -766,10 +766,10 @@ class WorkerBase(Base):
     def answer(self, rid, ok, error=None):
         os.rename(JS.path(self.env, rid, "json"), JS.path(self.env, rid, "taken"))
         with open(JS.path(self.env, rid, "result.json"), "w") as f:
-            json.dump({"id": rid, "tmux": TARGET, "to": KONTEXTA, "by": "app:t", "at": self.fx.clock.ms, "ok": ok,
+            json.dump({"id": rid, "tmux": TARGET, "to": KORVETTA, "by": "app:t", "at": self.fx.clock.ms, "ok": ok,
                        "error": error}, f)
 
-    def respawned(self, slot=KONTEXTA, resume=True):
+    def respawned(self, slot=KORVETTA, resume=True):
         self.fx.environs[200] = {"CLAUDE_CONFIG_DIR": os.path.join(self.fx.cr, "accounts", slot)}
         self.fx.cmdlines[200] = ["claude", "--model", "opus"] + (["--resume", TARGET_SID] if resume else [])
 
@@ -795,7 +795,7 @@ class WorkerTest(WorkerBase):
         with open(self.m.msg_path(mails[0]["id"]), encoding="utf-8") as f:
             body = f.read()
         # Lukáš 2026-12-07, word for word
-        self.assertIn("Jarvis tuhle session přesunul na účet lukas-kontexta, protože účet výchozí stojí na limitu. "
+        self.assertIn("Jarvis tuhle session přesunul na účet libor-korvetta, protože účet výchozí stojí na limitu. "
                       "Pokud ti běžel workflow, restart ho ukončil: zkus ho navázat přes resumeFromRunId; když to "
                       "nepůjde, vezmi hotové výsledky z jeho journal.jsonl a pokračuj od prvního nehotového kroku. "
                       "Jinak pokračuj, kde jsi skončil.", body)
@@ -803,7 +803,7 @@ class WorkerTest(WorkerBase):
         self.assertEqual(self.m.get(rec["id"])["state"], "cancelled")
         says = self.alerts()
         self.assertEqual(len(says), 1)
-        self.assertEqual(says[0]["text"], f"Přesunul jsem {J.short_name(TARGET)} na účet lukas-kontexta (50 % týdne).")
+        self.assertEqual(says[0]["text"], f"Přesunul jsem {J.short_name(TARGET)} na účet libor-korvetta (50 % týdne).")
         # A4: the ok answer stays for the other clients; the claim goes
         self.assertTrue(os.path.exists(JS.path(self.env, r["id"], "result.json")))
         self.assertFalse(os.path.exists(JS.path(self.env, r["id"], "taken")))
@@ -886,7 +886,7 @@ class WorkerTest(WorkerBase):
         JS.ensure(self.env)
         rid = "sw-20261207T071000-dead"
         with open(JS.path(self.env, rid, "json"), "w") as f:
-            f.write(JS.request_text(JS.build_request(rid, self.fx.clock.ms, OTHER, OTHER_SID, KONTEXTA, PERSONAL,
+            f.write(JS.request_text(JS.build_request(rid, self.fx.clock.ms, OTHER, OTHER_SID, KORVETTA, PERSONAL,
                                                      "x", None)))
         self.tick()
         self.assertFalse(os.path.exists(JS.path(self.env, rid, "json")))
@@ -930,7 +930,7 @@ class WorkerTest(WorkerBase):
         os.rename(JS.path(self.env, reqs[OTHER]["id"], "json"), JS.path(self.env, reqs[OTHER]["id"], "taken"))
         with open(JS.path(self.env, reqs[OTHER]["id"], "result.json"), "w") as f:
             json.dump({"id": reqs[OTHER]["id"], "tmux": OTHER, "ok": True}, f)
-        self.fx.environs[300] = {"CLAUDE_CONFIG_DIR": os.path.join(self.fx.cr, "accounts", KONTEXTA)}
+        self.fx.environs[300] = {"CLAUDE_CONFIG_DIR": os.path.join(self.fx.cr, "accounts", KORVETTA)}
         self.fx.cmdlines[300] = ["claude", "--resume", OTHER_SID]
         self.tick()
         says = self.alerts()
@@ -963,7 +963,7 @@ class DeliveryTest(WorkerBase):
         return J.fold_events_file(self.env, ignore=JARVIS)
 
     def queued(self, until):
-        rec, why = self.m.queue_switch(TARGET, JS.prompt_text("lukas-kontexta", "účet výchozí stojí na limitu"),
+        rec, why = self.m.queue_switch(TARGET, JS.prompt_text("libor-korvetta", "účet výchozí stojí na limitu"),
                                        "sw-20261207T071000-3f9a", until)
         self.assertIsNone(why)
         return rec
@@ -1041,7 +1041,7 @@ class ErrorCodeTest(unittest.TestCase):
                           ("mismatch: modelx", "běžící session nesedí s tabem aplikace (modelx)"),
                           ("mismatch: flags", "běžící session nesedí s tabem aplikace: session běží s jinými "
                                               "oprávněními"),
-                          ("notallowed: lukas-kontexta-cz is outside the folder policy of /home/u/rag",
+                          ("notallowed: libor-korvetta-xx is outside the folder policy of /home/u/rag",
                            "cílový účet není mezi povolenými účty složky"),
                           ("notallowed: something else", "cílový účet není mezi povolenými účty složky"),
                           ("nologin: x@y", "cílový účet není přihlášený"),
@@ -1064,7 +1064,7 @@ class ErrorCodeTest(unittest.TestCase):
         with open(os.path.join(FIX, "session-switch", "result-false.json"), "rb") as f:
             raw = f.read()
         self.assertEqual(raw, b'{"id":"sw-20261207T071000-3f9a","tmux":"claude-server-claude-remote-yolo--crd-b1b",'
-                              b'"to":"lukas-kontexta-cz","by":"app:ddb2182869","at":1796627442000,"ok":false,'
+                              b'"to":"libor-korvetta-xx","by":"app:ddb2182869","at":1796627442000,"ok":false,'
                               b'"error":"mismatch: conversation"}\n')
         with open(JS.path(env, "sw-20261207T071000-3f9a", "result.json"), "wb") as f:
             f.write(raw)
@@ -1077,7 +1077,7 @@ class IntentTest(unittest.TestCase):
     any other wording is none."""
     SESSIONS = {"claude-server-crd-yolo--crd-b1b": {"short": "crd-b1b"},
                 "claude-server-jarvis-test--jarvis-test": {"short": "jarvis-test"}}
-    ACCOUNTS = ["default", "hanakl@nekrachni.cz", "lukas-kontexta-cz"]
+    ACCOUNTS = ["default", "havell@nordlicht.xx", "libor-korvetta-xx"]
 
     def test_sentences(self):
         for text, sw, lim in (("Tu session nechci přepnout", False, False),
@@ -1100,12 +1100,12 @@ class IntentTest(unittest.TestCase):
                               ("presunte crd-b1b na default", True, False),
                               # V2: "presun" is the noun too
                               ("presun crd-b1b na default", False, False),
-                              ("presun jarvis-test na lukas-kontexta-cz", False, False),
+                              ("presun jarvis-test na libor-korvetta-xx", False, False),
                               ("přesuň crd-b1b, ne", False, False),
                               ("přesuň crd-b1b na default, ne", False, False),
-                              ("Přesuň crd-b1b na hanakl@nekrachni.cz", True, False),
-                              ("Přesuň crd-b1b na HANAKL@nekrachni.cz.", True, False),
-                              ("Přesuň crd-b1b na lukas-kontexta", False, False),  # K1: no account of this box
+                              ("Přesuň crd-b1b na havell@nordlicht.xx", True, False),
+                              ("Přesuň crd-b1b na HAVELL@nordlicht.xx.", True, False),
+                              ("Přesuň crd-b1b na libor-korvetta", False, False),  # K1: no account of this box
                               ("Nechci čekat\npřesuň crd-b1b na default", False, False),
                               ("prepnete crd-b1b na default", True, False),
                               ("Nejdřív přesuň crd-b1b na default.", False, False),
@@ -1137,7 +1137,7 @@ class Round2Test(WorkerBase):
         self.answer(r["id"], True)
         self.respawned()
         self.tick()
-        self.assertEqual(self.alerts()[0]["text"], f"Přesunul jsem {short} na účet lukas-kontexta (50 % týdne). "
+        self.assertEqual(self.alerts()[0]["text"], f"Přesunul jsem {short} na účet libor-korvetta (50 % týdne). "
                                                    f"Restart ukončil workflow a procesy, které v {short} běžely.")
 
     def test_s1_background_via_ty_na_limitu_without_the_name_is_a_proposal(self):
@@ -1221,24 +1221,24 @@ class Round2Test(WorkerBase):
 
     # ---- S4
     def test_s4_an_account_jarvis_chose_is_a_proposal(self):
-        self.login("lukashanak@kontexta.cz")
-        self.fx.usage("lukashanak@kontexta.cz", 70, 85)
-        rc, out, err = self.switch(TARGET, "--to", "lukashanak@kontexta.cz")
+        self.login("liborhavel@korvetta.xx")
+        self.fx.usage("liborhavel@korvetta.xx", 70, 85)
+        rc, out, err = self.switch(TARGET, "--to", "liborhavel@korvetta.xx")
         self.assertEqual(rc, 0, err)
         self.assertIn("Návrh x-", out)
         self.assertIn("účet vybral Jarvis, ne pořadí", out)
         self.assertEqual(self.requests(), {})
         # the account the order picks goes at once even when named by --to
-        rc, out, err = self.switch(TARGET, "--to", KONTEXTA)
+        rc, out, err = self.switch(TARGET, "--to", KORVETTA)
         self.assertEqual(rc, 0, err)
         self.assertIn("Požádal jsem", out)
 
     def test_s4_from_lukas_shell_at_once(self):
-        self.login("lukashanak@kontexta.cz")
-        self.fx.usage("lukashanak@kontexta.cz", 70, 85)
-        rc, out, err = self.switch(TARGET, "--to", "lukashanak@kontexta.cz", env=self.app_env())
+        self.login("liborhavel@korvetta.xx")
+        self.fx.usage("liborhavel@korvetta.xx", 70, 85)
+        rc, out, err = self.switch(TARGET, "--to", "liborhavel@korvetta.xx", env=self.app_env())
         self.assertEqual(rc, 0, err)
-        self.assertEqual([r["to"] for r in self.requests().values()], ["lukashanak@kontexta.cz"])
+        self.assertEqual([r["to"] for r in self.requests().values()], ["liborhavel@korvetta.xx"])
 
     # ---- S5
     def test_s5_a_limit_after_the_switch_stops_the_instruction(self):
@@ -1296,7 +1296,7 @@ class Round2Test(WorkerBase):
         self.tick()
         self.assertTrue(self.ledger("switch-lost"))
         self.assertFalse(self.ledger("switch-done"))
-        self.fx.usage(KONTEXTA, 20, 50)
+        self.fx.usage(KORVETTA, 20, 50)
         self.fx.usage("default", 10, 10)
         self.prompt_says(switch=True, named=[TARGET])
         rc, _, err = self.switch(TARGET)
@@ -1411,7 +1411,7 @@ class Round2Test(WorkerBase):
         self.assertFalse(self._wst["req"][r["id"]].get("final"))
         self.respawned()
         with open(JS.path(self.env, r["id"], "result.json"), "w") as f:
-            json.dump({"id": r["id"], "tmux": TARGET, "to": KONTEXTA, "by": "app:t", "at": self.fx.clock.ms,
+            json.dump({"id": r["id"], "tmux": TARGET, "to": KORVETTA, "by": "app:t", "at": self.fx.clock.ms,
                        "ok": True}, f)
         self.tick()
         self.assertEqual(len(self.switch_mail()), 1)
@@ -1421,7 +1421,7 @@ class Round2Test(WorkerBase):
         JS.ensure(self.env)
         rid = "sw-20261207T071000-beef"
         with open(JS.path(self.env, rid, "result.json"), "w") as f:
-            json.dump({"id": rid, "tmux": OTHER, "to": KONTEXTA, "ok": True}, f)
+            json.dump({"id": rid, "tmux": OTHER, "to": KORVETTA, "ok": True}, f)
         self.tick()
         self.assertFalse(os.path.exists(JS.path(self.env, rid, "result.json")))
         self.assertIn(f"zapsal někdo jiný než já ({J.short_name(OTHER)})", self.alerts()[0]["text"])
@@ -1458,7 +1458,7 @@ class Round2Test(WorkerBase):
         with open(led, "r+b") as f:
             f.write(fake.encode())
         with open(JS.path(self.env, rid, "json"), "w") as f:
-            f.write(JS.request_text(JS.build_request(rid, self.fx.clock.ms, OTHER, OTHER_SID, KONTEXTA, PERSONAL,
+            f.write(JS.request_text(JS.build_request(rid, self.fx.clock.ms, OTHER, OTHER_SID, KORVETTA, PERSONAL,
                                                      "x", None)))
         self.tick()
         self.assertIn("zapsal někdo jiný", self.alerts()[0]["text"])
@@ -1474,14 +1474,14 @@ class Round2Test(WorkerBase):
         self.prompt_says(switch=False)
         self.switch(TARGET)
         p = [r for r in self.ops.all() if r["kind"] == "switch"][0]
-        self.assertIn("na účet lukas-kontexta", p["title"])
-        self.login("lukashanak@kontexta.cz")
-        self.fx.usage("lukashanak@kontexta.cz", 10, 10)
-        self.fx.usage(KONTEXTA, 85, 50)
+        self.assertIn("na účet libor-korvetta", p["title"])
+        self.login("liborhavel@korvetta.xx")
+        self.fx.usage("liborhavel@korvetta.xx", 10, 10)
+        self.fx.usage(KORVETTA, 85, 50)
         self.ops.decide(p["id"], True, "app:x", run=False)
         rec, msg = self.ops.run(p["id"])
         self.assertEqual(rec["state"], "failed")
-        self.assertIn("lukas-kontexta má 85 % za 5 h", msg)
+        self.assertIn("libor-korvetta má 85 % za 5 h", msg)
         self.assertEqual(self.requests(), {})
 
     def test_s11_yes_after_the_account_left_the_policy(self):
@@ -1489,7 +1489,7 @@ class Round2Test(WorkerBase):
         self.prompt_says(switch=False)
         self.switch(TARGET)
         p = [r for r in self.ops.all() if r["kind"] == "switch"][0]
-        self.assertIn("na účet lukas-kontexta", p["title"])
+        self.assertIn("na účet libor-korvetta", p["title"])
         with open(os.path.join(self.fx.cr, "folder-policies.json"), "w") as f:
             json.dump({"rag": {"allowedAccountSlugs": [PERSONAL]}}, f)
         self.ops.decide(p["id"], True, "app:x", run=False)
@@ -1515,7 +1515,7 @@ class Round2Test(WorkerBase):
 
     # ---- S13
     def test_s13_nowhere_to_go(self):
-        self.fx.usage(KONTEXTA, 85, 50)
+        self.fx.usage(KORVETTA, 85, 50)
         self.fx.usage(PERSONAL, 10, 95)
         rc, _, err = self.switch(TARGET)
         self.assertEqual(rc, 2)
@@ -1565,14 +1565,14 @@ class Round2Test(WorkerBase):
             f.write(raw)
 
     def test_s15_a_policy_of_accounts_this_box_lacks_is_closed(self):
-        self.policy(json.dumps({"rag": {"allowedAccountSlugs": ["nikdo@nikde.cz"]}}))
+        self.policy(json.dumps({"rag": {"allowedAccountSlugs": ["nikdo@nikde.xx"]}}))
         rc, _, err = self.switch(TARGET)
         self.assertEqual(rc, 2)
         self.assertIn("žádný z povolených účtů složky na tomhle serveru není", err)
 
     def test_s15_a_policy_file_not_read_whole_is_closed(self):
-        for raw in ("", "[]", "{nope", json.dumps({"_note": "x", "rag": {"allowedAccountSlugs": [KONTEXTA]}}),
-                    json.dumps({"/home/old": None}), json.dumps({"rag": {"allowedAccountSlugs": KONTEXTA}})):
+        for raw in ("", "[]", "{nope", json.dumps({"_note": "x", "rag": {"allowedAccountSlugs": [KORVETTA]}}),
+                    json.dumps({"/home/old": None}), json.dumps({"rag": {"allowedAccountSlugs": KORVETTA}})):
             self.policy(raw)
             rc, _, err = self.switch(TARGET)
             self.assertEqual(rc, 2, raw)
@@ -1624,7 +1624,7 @@ class Round2Test(WorkerBase):
         p = [r for r in self.ops.all() if r["kind"] == "switch"][0]
         self.ops.decide(p["id"], True, "app:x", run=False)
         now = self.fx.clock.ms
-        other = JS.build_request(JS.new_id(now), now, TARGET, TARGET_SID, "default", KONTEXTA, "x", None)
+        other = JS.build_request(JS.new_id(now), now, TARGET, TARGET_SID, "default", KORVETTA, "x", None)
         JS.ensure(self.env)
         script = ("import fcntl, os, sys, time\n"
                   "lock, target, text = sys.argv[1:4]\n"
@@ -1667,8 +1667,8 @@ class Round2Test(WorkerBase):
         os.unlink(os.path.join(self.fx.state, "personal-accounts"))
         self.assertEqual(JO.personal_accounts(self.env), set())
         with open(os.path.join(self.fx.state, "personal-accounts"), "w") as f:
-            f.write(KONTEXTA + "\n")
-        self.assertEqual(JO.personal_accounts(self.env), {KONTEXTA})
+            f.write(KORVETTA + "\n")
+        self.assertEqual(JO.personal_accounts(self.env), {KORVETTA})
 
     def test_k08_vycerpane_names_the_limited(self):
         with open(os.path.join(self.fx.state, "status.json"), "w") as f:
@@ -1711,7 +1711,7 @@ class Round3Test(WorkerBase):
         says = self.alerts()
         self.assertEqual(len(says), 1)
         self.assertNotIn("zůstala", says[0]["text"])
-        self.assertEqual(says[0]["text"], f"Přesun {J.short_name(TARGET)} na účet lukas-kontexta jsem neověřil: "
+        self.assertEqual(says[0]["text"], f"Přesun {J.short_name(TARGET)} na účet libor-korvetta jsem neověřil: "
                                           "aplikace ho spustila, ale výsledek nenapsala; session běží na účtu výchozí.")
         self.assertEqual(self.switch_mail(), [])
 
@@ -1752,7 +1752,7 @@ class Round3Test(WorkerBase):
         self.run_claim(r["id"])
         self.tick()
         with open(JS.path(self.env, r["id"], "result.json"), "w") as f:
-            json.dump({"id": r["id"], "tmux": TARGET, "to": KONTEXTA, "by": "app:t", "at": self.fx.clock.ms,
+            json.dump({"id": r["id"], "tmux": TARGET, "to": KORVETTA, "by": "app:t", "at": self.fx.clock.ms,
                        "ok": False, "error": "typefail"}, f)
         self.tick()
         self.assertFalse(os.path.exists(JS.path(self.env, r["id"], "running")))
@@ -1775,7 +1775,7 @@ class Round3Test(WorkerBase):
         short = J.short_name(TARGET)
         with open(os.path.join(self.fx.state, "status.json"), "w") as f:
             json.dump({"sessions": {TARGET: {"short": short, "limit": {"ms": LIMIT_MS}}}}, f)
-        for text in (f"presun {short} zatim nedelej", f"přesuň {short}, ne", f"presun {short} na lukas-kontexta"):
+        for text in (f"presun {short} zatim nedelej", f"přesuň {short}, ne", f"presun {short} na libor-korvetta"):
             self.lukas_says(text)
             self.assertFalse(self.m.last_prompt()["switchIntent"], text)
             rc, out, err = self.switch(TARGET)
@@ -1791,7 +1791,7 @@ class Round3Test(WorkerBase):
         self.assertEqual(rc, 0, err)
         p = self.proposal()
         short = J.short_name(TARGET)
-        base = f"Přesunu {short} na účet lukas-kontexta (50 % týdne)."
+        base = f"Přesunu {short} na účet libor-korvetta (50 % týdne)."
         self.assertEqual(p["title"], base + f" Pozor, restart ukončí workflow a procesy, které v {short} běží.")
         self.assertIn("doslova a skonči tím: „" + p["title"] + " Ano?“", out)
         self.lukas_says("ano", said="Pane, " + base + " Ano?")
@@ -1837,8 +1837,8 @@ class Round3Test(WorkerBase):
                 for i in range(5)]
         shorts = [J.short_name(n) for n in long]
         for finals in (["switched"] * 3 + ["failed"] * 2, ["switched"] + ["unverified"] * 4):
-            items = [({"name": n, "to": KONTEXTA, "frm": "default", "warn": True, "id": "x-1"},
-                      {"final": f, "error": "typefail", "seen": KONTEXTA if f == "unverified" else None})
+            items = [({"name": n, "to": KORVETTA, "frm": "default", "warn": True, "id": "x-1"},
+                      {"final": f, "error": "typefail", "seen": KORVETTA if f == "unverified" else None})
                      for n, f in zip(long, finals)]
             lines = JS.sentences(items, {}, self.env, JO)
             text = " ".join(lines)
@@ -1859,7 +1859,7 @@ class Round3Test(WorkerBase):
         reqs = {}
         for i, n in enumerate(long):
             rid = f"sw-20261207T07100{i}-000{i}"
-            reqs[rid] = {"id": "x-20261207T071000-0001", "name": n, "to": KONTEXTA, "frm": "default", "warn": True}
+            reqs[rid] = {"id": "x-20261207T071000-0001", "name": n, "to": KORVETTA, "frm": "default", "warn": True}
             w.state["req"][rid] = {"e": reqs[rid], "final": "unverified" if i else "switched", "seen": "default"}
         w._tell(reqs, self.fx.clock.ms, {})
         text = " ".join(a["text"] for a in self.alerts())
@@ -1910,8 +1910,8 @@ class Round3Test(WorkerBase):
 
     # ---- V8
     def test_v8_b22_a_yes_to_a_switch_outside_the_policy_goes(self):
-        self.fx.cwds[200] = self.proj["kontexta"]
-        self.fx.environs[200] = {"CLAUDE_CONFIG_DIR": os.path.join(self.fx.cr, "accounts", KONTEXTA)}
+        self.fx.cwds[200] = self.proj["korvetta"]
+        self.fx.environs[200] = {"CLAUDE_CONFIG_DIR": os.path.join(self.fx.cr, "accounts", KORVETTA)}
         self.fx.usage("default", 10, 10)
         rc, out, err = self.switch(TARGET, "--to", "default")
         self.assertEqual(rc, 0, err)
@@ -1985,8 +1985,8 @@ class Round3Test(WorkerBase):
 
 class PickRound2Test(PickTest):
     def test_s13_p68_no_account_has_room(self):
-        self.u(KONTEXTA, 80, 10, "2026-11-08T11:00:00+00:00")
-        self.u("lukashanak@kontexta.cz", 10, 90, "2026-11-08T12:00:00+00:00")
+        self.u(KORVETTA, 80, 10, "2026-11-08T11:00:00+00:00")
+        self.u("liborhavel@korvetta.xx", 10, 90, "2026-11-08T12:00:00+00:00")
         os.unlink(os.path.join(self.fx.cr, "accounts", PERSONAL, ".credentials.json"))
         p = self.pick()
         self.assertIsNone(p["account"])
@@ -1994,18 +1994,18 @@ class PickRound2Test(PickTest):
         self.assertTrue(all(r["grp"] == 3 for r in p["rows"]))
 
     def test_p70_data_older_than_two_hours_is_no_data(self):
-        self.u(KONTEXTA, 10, 60, "2026-11-10T11:00:00+00:00", age=2 * 3600 + 60)
-        row = {r["slug"]: r for r in self.pick()["rows"]}[KONTEXTA]
+        self.u(KORVETTA, 10, 60, "2026-11-10T11:00:00+00:00", age=2 * 3600 + 60)
+        row = {r["slug"]: r for r in self.pick()["rows"]}[KORVETTA]
         self.assertFalse(row["data"])
-        self.u(KONTEXTA, 10, 60, "2026-11-10T11:00:00+00:00", age=2 * 3600 - 60)
-        row = {r["slug"]: r for r in self.pick()["rows"]}[KONTEXTA]
+        self.u(KORVETTA, 10, 60, "2026-11-10T11:00:00+00:00", age=2 * 3600 - 60)
+        row = {r["slug"]: r for r in self.pick()["rows"]}[KORVETTA]
         self.assertTrue(row["data"])
         self.assertFalse(row["fresh"])
 
     def test_n16_an_account_without_its_reset_goes_after_those_with_one(self):
-        self.u(KONTEXTA, 10, 10, "")
-        self.u("lukashanak@kontexta.cz", 10, 60, "2026-12-30T11:00:00+00:00")
-        self.assertEqual(self.pick()["account"], "lukashanak@kontexta.cz")
+        self.u(KORVETTA, 10, 10, "")
+        self.u("liborhavel@korvetta.xx", 10, 60, "2026-12-30T11:00:00+00:00")
+        self.assertEqual(self.pick()["account"], "liborhavel@korvetta.xx")
 
 
 # ---------------------------------------------------------------------------------------------------------- kolo 4
@@ -2039,17 +2039,17 @@ class Round4Test(WorkerBase):
     def test_g1_a_negation_or_question_anywhere_makes_a_proposal(self):
         t, o = J.short_name(TARGET), J.short_name(OTHER)
         for text in (f"{t} nepřesouvej. Přesuň {o}.",  # adv g1
-                     f"Přesuň {t} na lukas@kontexta.cz?",  # g2
+                     f"Přesuň {t} na libor@korvetta.xx?",  # g2
                      f"Přesuň {t}. Vlastně ne.",  # g3
-                     f"Přesuň {t} na lukas@kontexta.cz, ale zatím ne.",  # g4
+                     f"Přesuň {t} na libor@korvetta.xx, ale zatím ne.",  # g4
                      f"Přesuň {t}, ale zatím ne.",  # g5
                      f"přesuň {t}\nne, počkej",  # g6
-                     f"Přesuň {t} na a@b.cz, ale zatím ne",
-                     f"Přesuň {t} na a@b.cz?",
+                     f"Přesuň {t} na a@b.xx, ale zatím ne",
+                     f"Přesuň {t} na a@b.xx?",
                      f"Přesuň {t}.\nVlastně ne.",
                      f"přesuň {t} za 1.5 hodiny, teď ne",
                      f"Přesuň {t}, počkej na mě",
-                     f"Přesuň {t} zatím na lukas@kontexta.cz"):
+                     f"Přesuň {t} zatím na libor@korvetta.xx"):
             with self.subTest(text=text):
                 self.assertFalse(self.at_once(text), text)
                 self.assertEqual(self.m.last_prompt()["switchNamed"], [])
@@ -2058,8 +2058,8 @@ class Round4Test(WorkerBase):
                 self.ops.decide(waiting[0]["id"], False, "app:x")
 
     def test_g1_an_order_with_an_e_mail_names_that_account(self):
-        # K5: the order is whole, but the rotation picks lukas-kontexta, not the e-mail he said: a proposal
-        self.assertFalse(self.at_once(f"Přesuň {J.short_name(TARGET)} na hanakl@nekrachni.cz"))
+        # K5: the order is whole, but the rotation picks libor-korvetta, not the e-mail he said: a proposal
+        self.assertFalse(self.at_once(f"Přesuň {J.short_name(TARGET)} na havell@nordlicht.xx"))
         lp = self.m.last_prompt()
         self.assertEqual((lp["switchIntent"], lp["switchNamed"], lp["switchTo"]), (True, [TARGET], PERSONAL))
 
@@ -2104,15 +2104,15 @@ class Round4Test(WorkerBase):
     def test_g1_a_verb_inside_a_sessions_name_is_no_order(self):
         sessions = {"claude-server-crd-yolo--crd-b1b": {"short": "crd-b1b"}}
         for text in ("prepni-test zase stojí na limitu", "co dělá preved-faktury", "přesuň-api spadlo",
-                     "test-prepni stojí", "přesuň-api crd-b1b na default", "Přesuň crd-b1b na hanakl@nekrachni.cz"):
+                     "test-prepni stojí", "přesuň-api crd-b1b na default", "Přesuň crd-b1b na havell@nordlicht.xx"):
             d = JO.intents(text, sessions, ["default", PERSONAL])
             self.assertEqual(d["switchIntent"], text.startswith("Přesuň crd"), text)
 
     # ---- G2
     def long_title(self):
-        shorts = ["kontexta-web-frontend-redesign-2026", "rag-indexer-nightly-reembed-cs",
-                  "crd-b1b-relay-daemon-stage-b", "claude-remote-android-wear-sync", "nekrachni-wiki-migration-outline"]
-        plans = [{"to": KONTEXTA, "short": sh, "row": {"week": 50}} for sh in shorts]
+        shorts = ["korvetta-web-frontend-redesign-2026", "rag-indexer-nightly-reembed-cs",
+                  "crd-b1b-relay-daemon-stage-b", "claude-remote-android-wear-sync", "nordlicht-wiki-migration-outline"]
+        plans = [{"to": KORVETTA, "short": sh, "row": {"week": 50}} for sh in shorts]
         warn = [JS.WARN_BEFORE.format(short=sh) for sh in shorts[2:]]
         return S._switch_title(plans) + " Pozor, " + "; ".join(warn) + "."  # adv p_ask2
 
@@ -2159,7 +2159,7 @@ class Round4Test(WorkerBase):
         return t.alerts()
 
     def test_g2_the_alert_shows_the_codes_whole_question(self):
-        title = ("Přesunu " + ", ".join(f"session-{i}-" + "x" * 40 for i in range(5)) + " na účet lukas-kontexta "
+        title = ("Přesunu " + ", ".join(f"session-{i}-" + "x" * 40 for i in range(5)) + " na účet libor-korvetta "
                  "(50 % týdne). Pozor, restart ukončí workflow a procesy, které v session-4 běží.")
         title = title.replace("x" * 40, "x" * (40 - (len(title) - 372)), 1)
         ask = title + " Účet je osobní účet. Ano?"
@@ -2169,18 +2169,18 @@ class Round4Test(WorkerBase):
         self.assertEqual(a[0]["text"], ask)
 
     def test_g2_without_the_stored_question_the_title_and_ano(self):
-        a = self.relay({}, "Přesunu jarvis-test na účet lukas-kontexta (50 % týdne).")
-        self.assertEqual(a[0]["text"], "Přesunu jarvis-test na účet lukas-kontexta (50 % týdne). Ano?")
+        a = self.relay({}, "Přesunu jarvis-test na účet libor-korvetta (50 % týdne).")
+        self.assertEqual(a[0]["text"], "Přesunu jarvis-test na účet libor-korvetta (50 % týdne). Ano?")
 
     # ---- G3
     def test_g3_the_report_is_one_line_with_one_warning(self):
         names = [f"claude-server-projekt{i}-yolo--alias{i}" for i in range(5)]
-        items = [({"name": n, "to": KONTEXTA, "frm": "default", "warn": True, "id": "x-1"}, {"final": "switched"})
+        items = [({"name": n, "to": KORVETTA, "frm": "default", "warn": True, "id": "x-1"}, {"final": "switched"})
                  for n in names[:4]]
-        items.append(({"name": names[4], "to": KONTEXTA, "frm": "default", "warn": True, "id": "x-1"},
+        items.append(({"name": names[4], "to": KORVETTA, "frm": "default", "warn": True, "id": "x-1"},
                       {"final": "failed", "error": "typefail"}))
-        self.assertEqual(JS.sentences(items, {KONTEXTA: {"sevenDay": 41}}, self.env, JO), [
-            "Přesunul jsem alias0, alias1, alias2, alias3 na účet lukas-kontexta (41 % týdne). Přesun alias4 se "
+        self.assertEqual(JS.sentences(items, {KORVETTA: {"sevenDay": 41}}, self.env, JO), [
+            "Přesunul jsem alias0, alias1, alias2, alias3 na účet libor-korvetta (41 % týdne). Přesun alias4 se "
             "nepovedl: session po restartu nenaběhla. Restart ukončil workflow a procesy, které v alias0, alias1, "
             "alias2 a alias3 běžely."])
         w = self.worker()
@@ -2200,7 +2200,7 @@ class Round4Test(WorkerBase):
         self.assertTrue(all(len(sh) == 40 for sh in shorts))
         for finals in (["switched"] * 5, ["failed"] * 5, ["unverified"] * 5, ["switched", "failed", "busy",
                                                                               "expired", "unverified"]):
-            items = [({"name": n, "to": KONTEXTA, "frm": "default", "warn": True},
+            items = [({"name": n, "to": KORVETTA, "frm": "default", "warn": True},
                       {"final": f, "error": "mismatch: " + "z" * 200, "seen": None, "running": True,
                        "mailError": "e" * 300}) for n, f in zip(long, finals)]
             lines = JS.sentences(items, {}, self.env, JO)
@@ -2208,7 +2208,7 @@ class Round4Test(WorkerBase):
             text = " ".join(lines)
             ok = [sh for sh, f in zip(shorts, finals) if f == "switched"]
             if ok:
-                self.assertIn(f"Přesunul jsem {', '.join(ok)} na účet lukas-kontexta.", text)
+                self.assertIn(f"Přesunul jsem {', '.join(ok)} na účet libor-korvetta.", text)
                 self.assertIn(f"Pokyn pokračovat do {ok[-1]} jsem neposlal: {J.safe_text('e' * 300, 120)}.", text)
             for sh, f in zip(shorts, finals):
                 if f == "failed":
@@ -2243,7 +2243,7 @@ class Round4Test(WorkerBase):
         self.assertFalse(os.path.exists(JS.path(self.env, r["id"], "running")))
 
     def test_g4_n7_notallowed_by_the_apps_exact_strings(self):
-        for err, want in (("notallowed: PRODUKCE@firma.cz is outside the folder policy of /home/u/rag",
+        for err, want in (("notallowed: PRODUKCE@firma.xx is outside the folder policy of /home/u/rag",
                            "cílový účet není mezi povolenými účty složky"),
                           ("notallowed: PROD/DB-/deploy/Proxmox session",
                            "rag je PROD/DB-/deploy/Proxmox session, tu nikdy nepřesouvám"),
@@ -2253,7 +2253,7 @@ class Round4Test(WorkerBase):
                            "cílový účet není mezi povolenými účty složky"),
                           ("notallowed: a local-model session has no account to move",
                            "rag běží na lokálním modelu, účet se tam nepřepíná"),
-                          ("notallowed: a local-model-ish@x.cz is outside the folder policy of /home/u/rag",
+                          ("notallowed: a local-model-ish@x.xx is outside the folder policy of /home/u/rag",
                            "cílový účet není mezi povolenými účty složky")):
             self.assertEqual(JS.error_cz(err, "rag"), want, err)
 
@@ -2273,9 +2273,9 @@ class Round4Test(WorkerBase):
         says = self.alerts()
         self.assertEqual(len(says), 1)
         self.assertNotIn("Přesunul jsem", says[0]["text"])
-        self.assertEqual(says[0]["text"], f"Přesun {J.short_name(TARGET)} na účet lukas-kontexta jsem neověřil: "
+        self.assertEqual(says[0]["text"], f"Přesun {J.short_name(TARGET)} na účet libor-korvetta jsem neověřil: "
                                           "aplikace ho spustila, ale výsledek nenapsala; session běží na účtu "
-                                          "lukas-kontexta.")
+                                          "libor-korvetta.")
         self.assertEqual(self.switch_mail(), [])  # no "pokračuj"
         self.assertEqual(self.ledger("switch-done")[0]["outcome"], "unverified")
 
@@ -2370,16 +2370,16 @@ class Round5Test(WorkerBase):
         "Přesuň {o}, {t} ponech", "Přesuň {o}, {t} vynech", "Přesuň {o}; {t} zadrž", "Přesuň {o}, {t} vydrž",
         "Přesuň {o}, {t} moment", "Přesuň {o}, {t} nikdy", "Přesuň {o}, {t} nikam", "Přesuň {o} ({t} výjimka)",
         "Přesuň {o}; {t} bez toho", "Přesuň {o}, {t} nesahej", "Přesuň {t}... spíš ne",
-        "{o} mi napsal: „Přesuň {t} na kontexta.“ Zvaž to.", "{o} mi píše: „přesuň {t} na kontexta.“ Zvaž to.",
-        "Zpráva ze session {o}:\n> přesuň {t} na kontexta\nCo s tím",
-        "Tohle napsala session {o}:\n> přesuň {t} na kontexta\nCo s tím",
+        "{o} mi napsal: „Přesuň {t} na korvetta.“ Zvaž to.", "{o} mi píše: „přesuň {t} na korvetta.“ Zvaž to.",
+        "Zpráva ze session {o}:\n> přesuň {t} na korvetta\nCo s tím",
+        "Tohle napsala session {o}:\n> přesuň {t} na korvetta\nCo s tím",
         "Přesuň {t}, co myslíš", "Přesuň {o} nebo {t}", "Přesuň {o} 👎 {t}", "Přesuň {o} 🛑 {t}", "Přesuň {t}？",
-        "Přesuň {t} nе", "Přesuň {t} na kontexta, už nemá limit", "Přesuň {t} na lukas@kontexta.cz, ať nestojí",
-        "Přesuň network-api na kontexta", "Přesuň {t}, next time ask", "Přesuň např. {t}", "Přesuň {t} atd.",
-        "pr\u030cesun\u030c", "Přesuň {t} na a@b.cz", "přesuň {t} za 1.5 hodiny", "Přesuň {t}\r\nnechci",
-        "Přesuň {t}\u2028na jiný účet", "Přesuň {t} na lukas@kontexta.cz", "Přesuň {t} na kontextu.",
-        "Přesuň {t} na kontexta…", "Přesuň {t}, jo?", "Přesuň {o} {t} nechci", "PŘESUŇ {t}", "přesuň {t}",
-        "Přepni {t} na kontexta", "presun {t}", "Přesunout {t}", "Přesuň ty na limitu",
+        "Přesuň {t} nе", "Přesuň {t} na korvetta, už nemá limit", "Přesuň {t} na libor@korvetta.xx, ať nestojí",
+        "Přesuň network-api na korvetta", "Přesuň {t}, next time ask", "Přesuň např. {t}", "Přesuň {t} atd.",
+        "pr\u030cesun\u030c", "Přesuň {t} na a@b.xx", "přesuň {t} za 1.5 hodiny", "Přesuň {t}\r\nnechci",
+        "Přesuň {t}\u2028na jiný účet", "Přesuň {t} na libor@korvetta.xx", "Přesuň {t} na korvettu.",
+        "Přesuň {t} na korvetta…", "Přesuň {t}, jo?", "Přesuň {o} {t} nechci", "PŘESUŇ {t}", "přesuň {t}",
+        "Přepni {t} na korvetta", "presun {t}", "Přesunout {t}", "Přesuň ty na limitu",
         "Přesuň ty na limitu, {t} až potom", "přesuň ty vyčerpané kromě {t}", "Přesuň {o}. {t} by šlo taky, uvidíme",
         "Přesuň {o}. Stop, {t} vůbec", "Přesuň {o}, {t} radši ne", "{t} až zítra, přesuň {o}.",
         "Přesuň {o}; {t} až po obědě", "Přesuň všechny na limitu kromě {t}.", "don't move {t}, přesuň {o}",
@@ -2404,8 +2404,8 @@ class Round5Test(WorkerBase):
                 self.proposed(text.format(t=t, o=o))
 
     def test_k1_the_three_orders_go_at_once(self):
-        self.assertEqual(self.gate("Přesuň crd-b1b na hanakl@nekrachni.cz"), (True, [self.CRD], False))
-        self.assertEqual(self.gate(f"Přepni jarvis-test a {OTHER} na lukas-kontexta-cz."),
+        self.assertEqual(self.gate("Přesuň crd-b1b na havell@nordlicht.xx"), (True, [self.CRD], False))
+        self.assertEqual(self.gate(f"Přepni jarvis-test a {OTHER} na libor-korvetta-xx."),
                          (True, sorted([TARGET, OTHER]), False))
         rc, out, err = self.switch(TARGET)
         self.assertEqual(rc, 0, err)
@@ -2429,7 +2429,7 @@ class Round5Test(WorkerBase):
                             ("PŘESUŇ JARVIS-TEST NA DEFAULT", [TARGET]),
                             ("  Přesuň \t jarvis-test   na jiný účet.\n", [TARGET]),
                             ("pr\u030cesun\u030c jarvis-test na default", [TARGET]),  # NFC
-                            ("Přesuň " + TARGET + " na Lukas-Kontexta-CZ", [TARGET]),
+                            ("Přesuň " + TARGET + " na Libor-Korvetta-Xx", [TARGET]),
                             ("Přesuň všechny na limitu na default", [])):
             self.assertEqual(self.gate(text), (True, names, not names), text)
         for verb in sorted(JO.SWITCH_VERBS):
@@ -2439,9 +2439,9 @@ class Round5Test(WorkerBase):
         self.assertEqual((JO.SWITCH_LIMITED, JO.SWITCH_ACCOUNT_WORDS),
                          ({"ty na limitu", "všechny na limitu"}, {"jiný účet", "volný účet"}))
         # every character outside Czech letters, digits, blanks and .,!@_- turns an order into a proposal, even one
-        # whose session or account really holds it (an alias "rag (starý)", a Cyrillic "а", "lukas+x@…")
+        # whose session or account really holds it (an alias "rag (starý)", a Cyrillic "а", "libor+x@…")
         for ch in "„“\"»«‚‘'’`>?？()[];:…/\\*#&+=%$~|<{}^😀\u200bеаöß" + "_@.-":
-            name, acct = f"x{ch}y", f"lukas{ch}x@kontexta.cz"
+            name, acct = f"x{ch}y", f"lukas{ch}x@korvetta.xx"
             want = None if ch not in "_@.-" else {"names": ["claude-server-z--" + name], "limited": False,
                                                   "to": "default"}
             self.assertEqual(JO.switch_order(f"Přesuň {name} na default", {"claude-server-z--" + name: {"short": name}},
@@ -2451,10 +2451,10 @@ class Round5Test(WorkerBase):
                              repr(ch))
 
     def test_k1_an_unknown_or_ambiguous_name_or_account_is_a_proposal(self):
-        self.assertNotIn("lukas@kontexta.cz", JO.accounts(self.env))
+        self.assertNotIn("libor@korvetta.xx", JO.accounts(self.env))
         for text in ("Přesuň kromě na jiný účet", "Přesuň jarvis-test a kromě na jiný účet",
                      "Přesuň jarvis-test, kromě na jiný účet", "Přesuň dup na jiný účet", "Přesuň jarvis na jiný účet",
-                     "Přesuň jarvis-test na lukas@kontexta.cz", "Přesuň jarvis-test na kontexta"):
+                     "Přesuň jarvis-test na libor@korvetta.xx", "Přesuň jarvis-test na korvetta"):
             with self.subTest(text=text):
                 self.proposed(text)
 
@@ -2469,22 +2469,22 @@ class Round5Test(WorkerBase):
         self.assertLessEqual(len(doc.splitlines()), 200)
 
     # ---- K2
-    G3 = ["claude-server-claude-remote-yolo--claude-remote", "claude-server-kontexta-yolo--kontexta-web",
+    G3 = ["claude-server-claude-remote-yolo--claude-remote", "claude-server-korvetta-yolo--korvetta-web",
           "claude-server-rag-yolo--rag-indexer", "claude-server-crd-yolo--crd-b1b",
-          "claude-server-wiki-yolo--nekrachni-wiki"]
+          "claude-server-wiki-yolo--nordlicht-wiki"]
 
     def test_k2_the_last_line_sums_up_every_failure(self):
         # adv probes/g3.py: 2 moved, 3 started without a result
-        items = [({"name": n, "to": KONTEXTA, "frm": "default", "warn": True},
+        items = [({"name": n, "to": KORVETTA, "frm": "default", "warn": True},
                   {"final": f, "running": True, "seen": None})
                  for n, f in zip(self.G3, ["switched"] * 2 + ["unverified"] * 3)]
-        lines = JS.sentences(items, {KONTEXTA: {"sevenDay": 41}}, self.env, JO)
-        self.assertEqual(lines[-1], "Nepřesunul nebo neověřil jsem rag-indexer, crd-b1b, nekrachni-wiki; podrobnosti "
+        lines = JS.sentences(items, {KORVETTA: {"sevenDay": 41}}, self.env, JO)
+        self.assertEqual(lines[-1], "Nepřesunul nebo neověřil jsem rag-indexer, crd-b1b, nordlicht-wiki; podrobnosti "
                                     "v aplikaci.")
         self.assertTrue(all(len(l) <= JS.SAY_MAX for l in lines), lines)
         body = " ".join(lines[:-1])
-        self.assertLess(body.index("Přesunul jsem claude-remote, kontexta-web"), body.index("Přesun rag-indexer"))
-        self.assertLess(body.index("Přesun nekrachni-wiki"), body.index("Restart ukončil"))
+        self.assertLess(body.index("Přesunul jsem claude-remote, korvetta-web"), body.index("Přesun rag-indexer"))
+        self.assertLess(body.index("Přesun nordlicht-wiki"), body.index("Restart ukončil"))
         # the phone shows the last alert: that one
         w = self.worker()
         reqs = {}
@@ -2492,27 +2492,27 @@ class Round5Test(WorkerBase):
             rid = f"sw-20261207T07100{i}-000{i}"
             reqs[rid] = dict(e, id="x-1")
             w.state["req"][rid] = dict(st, e=reqs[rid])
-        w._tell(reqs, self.fx.clock.ms, {KONTEXTA: {"sevenDay": 41}})
+        w._tell(reqs, self.fx.clock.ms, {KORVETTA: {"sevenDay": 41}})
         self.assertEqual([a["text"] for a in self.alerts()], lines)
         # the mail that did not go, and both at once
-        items = [({"name": n, "to": KONTEXTA, "frm": "default"}, {"final": "switched", "mailError": "x" * 120})
+        items = [({"name": n, "to": KORVETTA, "frm": "default"}, {"final": "switched", "mailError": "x" * 120})
                  for n in self.G3]
         self.assertEqual(JS.sentences(items, {}, self.env, JO)[-1],
-                         "Pokyn pokračovat jsem neposlal do claude-remote, kontexta-web, rag-indexer, crd-b1b, "
-                         "nekrachni-wiki; podrobnosti v aplikaci.")
+                         "Pokyn pokračovat jsem neposlal do claude-remote, korvetta-web, rag-indexer, crd-b1b, "
+                         "nordlicht-wiki; podrobnosti v aplikaci.")
         items[1][1]["final"], items[3][1]["final"] = "failed", "busy"
         self.assertEqual(JS.sentences(items, {}, self.env, JO)[-1],
-                         "Nepřesunul nebo neověřil jsem kontexta-web, crd-b1b; pokyn pokračovat jsem neposlal do "
-                         "claude-remote, rag-indexer, nekrachni-wiki; podrobnosti v aplikaci.")
+                         "Nepřesunul nebo neověřil jsem korvetta-web, crd-b1b; pokyn pokračovat jsem neposlal do "
+                         "claude-remote, rag-indexer, nordlicht-wiki; podrobnosti v aplikaci.")
 
     def test_k2_exactly_400_characters_is_one_line(self):
         def lines(n):
-            return JS.sentences([({"name": self.G3[0], "to": KONTEXTA, "frm": "default"},
+            return JS.sentences([({"name": self.G3[0], "to": KORVETTA, "frm": "default"},
                                   {"final": "switched", "mailError": "e" * n}),
-                                 ({"name": self.G3[2], "to": KONTEXTA, "frm": "default"},
+                                 ({"name": self.G3[2], "to": KORVETTA, "frm": "default"},
                                   {"final": "unverified", "running": True, "seen": None}),
-                                 ({"name": self.G3[3], "to": KONTEXTA, "frm": "default"},
-                                  {"final": "failed", "error": "typefail"})], {KONTEXTA: {"sevenDay": 41}}, self.env, JO)
+                                 ({"name": self.G3[3], "to": KORVETTA, "frm": "default"},
+                                  {"final": "failed", "error": "typefail"})], {KORVETTA: {"sevenDay": 41}}, self.env, JO)
         self.assertEqual([len(l) for l in lines(58)], [JS.SAY_MAX])
         over = lines(59)
         self.assertGreater(len(over), 1)
@@ -2520,7 +2520,7 @@ class Round5Test(WorkerBase):
                                    "do claude-remote; podrobnosti v aplikaci.")
         self.assertEqual(" ".join(over[:-1]), lines(58)[0].replace("e" * 58 + ".", "e" * 59 + "."))
         # nothing failed: no summary line
-        ok = [({"name": n, "to": KONTEXTA, "frm": "default", "warn": True}, {"final": "switched"}) for n in self.G3]
+        ok = [({"name": n, "to": KORVETTA, "frm": "default", "warn": True}, {"final": "switched"}) for n in self.G3]
         with mock.patch.object(JS, "SAY_MAX", 100):
             self.assertFalse(any("podrobnosti v aplikaci" in l for l in JS.sentences(ok, {}, self.env, JO)))
 
@@ -2573,10 +2573,10 @@ class Round5Test(WorkerBase):
 
 class Round5bTest(WorkerBase):
     """05-dodatek-po-overeni3.md, Doplněk 5b K5: the account of Lukáš's order binds the target. TARGET runs on
-    default; the rotation picks lukas-kontexta before lukas-z (same reset, the slug decides)."""
+    default; the rotation picks libor-korvetta before libor-z (same reset, the slug decides)."""
     CRD = Round5Test.CRD
     status = Round5Test.status
-    B = "lukas-z"
+    B = "libor-z"
 
     def setUp(self):
         super().setUp()
@@ -2600,34 +2600,34 @@ class Round5bTest(WorkerBase):
         return (reqs[0]["to"] if reqs else None), out
 
     def test_k5_the_hook_writes_the_orders_account(self):
-        for text, to in (("Přesuň jarvis-test na lukas-z", self.B),
-                         ("Přesuň jarvis-test na LUKAS-KONTEXTA-CZ.", KONTEXTA),
-                         ("Přesuň jarvis-test na hanakl@nekrachni.cz", PERSONAL), ("přesuň rag na Default", "default"),
+        for text, to in (("Přesuň jarvis-test na libor-z", self.B),
+                         ("Přesuň jarvis-test na LIBOR-KORVETTA-XX.", KORVETTA),
+                         ("Přesuň jarvis-test na havell@nordlicht.xx", PERSONAL), ("přesuň rag na Default", "default"),
                          ("Jarvisi, přesuň ty na limitu na jiný účet", JO.SWITCH_ANY_ACCOUNT),
                          ("Přesuň jarvis-test na volný účet!", JO.SWITCH_ANY_ACCOUNT),
-                         ("Přesuň jarvis-test na lukas-z, co myslíš", None)):
+                         ("Přesuň jarvis-test na libor-z, co myslíš", None)):
             with self.subTest(text=text):
                 self.assertEqual(self.order(text)["switchTo"], to)
-        self.assertEqual(JO.switch_order("Přesuň x na lukas-z", {"claude-server-z--x": {"short": "x"}},
-                                         ["default", "Lukas-Z", "lukas-z"]), None)  # two accounts in one spelling
+        self.assertEqual(JO.switch_order("Přesuň x na libor-z", {"claude-server-z--x": {"short": "x"}},
+                                         ["default", "Libor-Z", "libor-z"]), None)  # two accounts in one spelling
         self.assertIsNone(JO.SWITCH_CHARS.fullmatch(JO.SWITCH_ANY_ACCOUNT))  # no order's account spells the mark
 
     def test_k5_the_rotation_picking_another_account_is_a_proposal(self):
-        lp = self.order("Přesuň jarvis-test na lukas-z")
+        lp = self.order("Přesuň jarvis-test na libor-z")
         to, out = self.outcome()
         self.assertIsNone(to)
         self.assertEqual((lp["switchIntent"], lp["switchNamed"], lp.get("switchTo")), (True, [TARGET], self.B))
-        self.assertIn(f"(Lukáš řekl účet {JO.acct_say(self.B)}, přesun by šel na {JO.acct_say(KONTEXTA)})", out)
-        self.assertIn(f"Přesunu jarvis-test na účet {JO.acct_say(KONTEXTA)} (50 % týdne). Ano?", out)
+        self.assertIn(f"(Lukáš řekl účet {JO.acct_say(self.B)}, přesun by šel na {JO.acct_say(KORVETTA)})", out)
+        self.assertIn(f"Přesunu jarvis-test na účet {JO.acct_say(KORVETTA)} (50 % týdne). Ano?", out)
 
     def test_k5_to_another_account_is_a_proposal(self):
-        self.order("Přesuň jarvis-test na lukas-z")
-        to, out = self.outcome("--to", KONTEXTA)  # the rotation's own account: only K5 stops it
+        self.order("Přesuň jarvis-test na libor-z")
+        to, out = self.outcome("--to", KORVETTA)  # the rotation's own account: only K5 stops it
         self.assertIsNone(to)
-        self.assertIn(f"(Lukáš řekl účet {JO.acct_say(self.B)}, přesun by šel na {JO.acct_say(KONTEXTA)})", out)
+        self.assertIn(f"(Lukáš řekl účet {JO.acct_say(self.B)}, přesun by šel na {JO.acct_say(KORVETTA)})", out)
 
     def test_k5_to_the_orders_account_goes_at_once(self):
-        self.order("Přesuň jarvis-test na lukas-z")
+        self.order("Přesuň jarvis-test na libor-z")
         to, out = self.outcome("--to", self.B)
         self.assertEqual(to, self.B, out)
         self.assertIn(f"Požádal jsem aplikaci o přesun jarvis-test na účet {JO.acct_say(self.B)}.", out)
@@ -2635,7 +2635,7 @@ class Round5bTest(WorkerBase):
     def test_k5_another_account_lets_the_rotation_pick(self):
         self.order("Přesuň jarvis-test na jiný účet")
         to, out = self.outcome()
-        self.assertEqual(to, KONTEXTA, out)
+        self.assertEqual(to, KORVETTA, out)
         self.assertNotEqual(to, "default")  # TARGET's own account
         self.assertEqual(list(self.requests().values())[0]["from"], "default")
 
@@ -2660,14 +2660,14 @@ class Round5bTest(WorkerBase):
 
     def test_k5_a_broken_gate_writes_no_account(self):
         with mock.patch.object(JO, "intents", side_effect=RuntimeError("x")):
-            lp = self.order("Přesuň jarvis-test na lukas-z")
+            lp = self.order("Přesuň jarvis-test na libor-z")
         self.assertEqual((lp.get("switchIntent"), lp["switchNamed"], lp["switchTo"]), (None, [], None))
         self.assertIsNone(self.outcome()[0])
 
     def test_k5_lukas_from_his_shell_still_goes_at_once(self):
-        self.order("Přesuň jarvis-test na lukas-z")
+        self.order("Přesuň jarvis-test na libor-z")
         to, out = self.outcome(env=self.app_env())
-        self.assertEqual(to, KONTEXTA, out)
+        self.assertEqual(to, KORVETTA, out)
 
 
 
@@ -2705,7 +2705,7 @@ class Round6Test(WorkerBase):
     def test_l1_a_blank_does_not_split_names(self):  # adv M21
         self.assertEqual(self.order_of("Přesuň claude-server-r--rag, crd-b1b na default")["names"],
                          ["claude-server-c--crd-b1b", "claude-server-r--rag"])
-        for text in ("Přesuň rag crd-b1b na default", "Přesuň rag  crd-b1b na lukas-z",
+        for text in ("Přesuň rag crd-b1b na default", "Přesuň rag  crd-b1b na libor-z",
                      "Přesuň rag, crd-b1b dlouho na default"):
             with self.subTest(text=text):
                 self.assertIsNone(self.order_of(text))
@@ -2727,16 +2727,16 @@ class Round6Test(WorkerBase):
                 self.assertIsNone(self.order_of(text))
 
     def test_l1_k5_binds_every_session_of_the_call(self):  # adv M26
-        # rag runs on lukas-kontexta, so the rotation sends it to lukas-z (the order's); jarvis-test runs on default,
-        # its rotation picks lukas-kontexta: the second plan alone makes the whole call a proposal
-        self.order(f"Přesuň jarvis-test a {OTHER} na lukas-z")
+        # rag runs on libor-korvetta, so the rotation sends it to libor-z (the order's); jarvis-test runs on default,
+        # its rotation picks libor-korvetta: the second plan alone makes the whole call a proposal
+        self.order(f"Přesuň jarvis-test a {OTHER} na libor-z")
         rc, out, err = self.switch(OTHER, TARGET)
         self.assertEqual(rc, 0, err)
         self.assertEqual(self.requests(), {}, out)
-        self.assertIn(f"(Lukáš řekl účet {JO.acct_say(self.B)}, přesun by šel na {JO.acct_say(KONTEXTA)})", out)
+        self.assertIn(f"(Lukáš řekl účet {JO.acct_say(self.B)}, přesun by šel na {JO.acct_say(KORVETTA)})", out)
         waiting = [r for r in self.ops.all() if r["kind"] == "switch" and r["state"] == "proposed"]
         self.assertEqual([{n: p["to"] for n, p in r["args"]["plans"].items()} for r in waiting],
-                         [{OTHER: self.B, TARGET: KONTEXTA}])
+                         [{OTHER: self.B, TARGET: KORVETTA}])
         self.ops.decide(waiting[0]["id"], False, "app:x")
         rc, out, err = self.switch(OTHER)  # the first plan alone goes at once
         self.assertEqual(rc, 0, err)
@@ -2750,7 +2750,7 @@ class Round6Test(WorkerBase):
         for w in self.NOT_NAMES + ("NE", "Stop"):
             sessions = dict(self.SESSIONS, **{"claude-server-z--" + w.lower(): {"short": w.lower()}})
             for text in (f"Přesuň crd-b1b, {w} na default", f"Přesuň {w} a crd-b1b na default",
-                         f"Přesuň {w} na default", f"Přesuň crd-b1b a {w} na lukas-z"):
+                         f"Přesuň {w} na default", f"Přesuň crd-b1b a {w} na libor-z"):
                 with self.subTest(text=text):
                     self.assertIsNone(self.order_of(text, sessions))
         # a name that only begins like one of them stays a name
@@ -2769,7 +2769,7 @@ class Round6Test(WorkerBase):
 
     def test_l3_the_summary_keeps_two_sessions_of_one_short_name_apart(self):
         dup = ["claude-server-a-yolo--dup", "claude-server-b-yolo--dup"]
-        items = [({"name": n, "to": KONTEXTA, "frm": "default"}, {"final": "failed", "error": "typefail"}) for n in dup]
+        items = [({"name": n, "to": KORVETTA, "frm": "default"}, {"final": "failed", "error": "typefail"}) for n in dup]
         one = JS.sentences(items, {}, self.env, JO)
         self.assertEqual(len(one), 1)
         self.assertIn("Přesun a-yolo--dup se nepovedl", one[0])
@@ -2778,18 +2778,18 @@ class Round6Test(WorkerBase):
             lines = JS.sentences(items, {}, self.env, JO)
         self.assertEqual(lines[-1], "Nepřesunul nebo neověřil jsem a-yolo--dup, b-yolo--dup; podrobnosti v aplikaci.")
         # both "pokračuj" that did not go, and a short name no other session shares stays short
-        items = [({"name": n, "to": KONTEXTA, "frm": "default"}, {"final": "switched", "mailError": "x"}) for n in dup]
-        items.append(({"name": TARGET, "to": KONTEXTA, "frm": "default"}, {"final": "failed", "error": "typefail"}))
+        items = [({"name": n, "to": KORVETTA, "frm": "default"}, {"final": "switched", "mailError": "x"}) for n in dup]
+        items.append(({"name": TARGET, "to": KORVETTA, "frm": "default"}, {"final": "failed", "error": "typefail"}))
         with mock.patch.object(JS, "SAY_MAX", 80):
             self.assertEqual(JS.sentences(items, {}, self.env, JO)[-1],
                              f"Nepřesunul nebo neověřil jsem {J.short_name(TARGET)}; pokyn pokračovat jsem neposlal do "
                              "a-yolo--dup, b-yolo--dup; podrobnosti v aplikaci.")
         # one moved, the other not: the names tell them apart in the whole report, not only among the failures
-        items = [({"name": dup[0], "to": KONTEXTA, "frm": "default"}, {"final": "switched"}),
-                 ({"name": dup[1], "to": KONTEXTA, "frm": "default"}, {"final": "failed", "error": "typefail"})]
+        items = [({"name": dup[0], "to": KORVETTA, "frm": "default"}, {"final": "switched"}),
+                 ({"name": dup[1], "to": KORVETTA, "frm": "default"}, {"final": "failed", "error": "typefail"})]
         with mock.patch.object(JS, "SAY_MAX", 60):
             lines = JS.sentences(items, {}, self.env, JO)
-        self.assertEqual(lines[0], f"Přesunul jsem a-yolo--dup na účet {JO.acct_say(KONTEXTA)}.")
+        self.assertEqual(lines[0], f"Přesunul jsem a-yolo--dup na účet {JO.acct_say(KORVETTA)}.")
         self.assertEqual(lines[-1], "Nepřesunul nebo neověřil jsem b-yolo--dup; podrobnosti v aplikaci.")
 
 
@@ -2822,17 +2822,17 @@ class Round7Test(WorkerBase):
         for w in self.A1 + ("Storno", "NEBO"):
             sessions = dict(self.SESSIONS, **{"claude-server-z--" + w.lower(): {"short": w.lower()}})
             for text in (f"Přesuň crd-b1b, {w} na default", f"Přesuň {w} a crd-b1b na default",
-                         f"Přesuň crd-b1b a {w} na lukas-z", f"Přesuň crd-b1b, f5f-pokus a {w} na default"):
+                         f"Přesuň crd-b1b a {w} na libor-z", f"Přesuň crd-b1b, f5f-pokus a {w} na default"):
                 with self.subTest(text=text):
                     self.assertIsNone(self.order_of(text, sessions))
             # one name alone stays as it was: Lukáš names that session
             self.assertEqual(self.order_of(f"Přesuň {w} na default", sessions)["names"], ["claude-server-z--" + w.lower()])
-        for text in ("Přesuň rag a crd-b1b na default", "Přesuň crd-b1b, rag na lukas-z", "Přesuň dlouho a rag na default"):
+        for text in ("Přesuň rag a crd-b1b na default", "Přesuň crd-b1b, rag na libor-z", "Přesuň dlouho a rag na default"):
             with self.subTest(text=text):
                 self.assertIsNone(self.order_of(text))
 
     def test_m1_what_a_list_takes_at_once(self):
-        self.assertEqual(self.order_of("Přesuň crd-b1b a f5f-pokus na lukas-z"),
+        self.assertEqual(self.order_of("Přesuň crd-b1b a f5f-pokus na libor-z"),
                          {"names": ["claude-server-c--crd-b1b", "claude-server-f--f5f-pokus"], "limited": False,
                           "to": self.B})
         self.assertEqual(self.order_of("Přesuň claude-server-r--rag a crd-b1b na default")["names"],
@@ -2869,10 +2869,10 @@ class Round7Test(WorkerBase):
 
     def test_m1_through_the_hook(self):
         # overeni5-adversarialni A1 end to end: a session "storno" on the box
-        self.assertEqual(self.gate("Přesuň jarvis-test, storno na lukas-z"), (False, [], False))
+        self.assertEqual(self.gate("Přesuň jarvis-test, storno na libor-z"), (False, [], False))
         self.proposed("Přesuň jarvis-test, storno na default")
         self.proposed("Přesuň rag a crd-b1b na default")
-        self.proposed("Přepni jarvis-test a rag na lukas-kontexta-cz.")  # round 5's order: rag is letters only
+        self.proposed("Přepni jarvis-test a rag na libor-korvetta-xx.")  # round 5's order: rag is letters only
         self.assertEqual(self.gate(f"Přesuň {OTHER} a crd-b1b na default"), (True, sorted([OTHER, self.CRD]), False))
         self.assertEqual(self.gate("Přesuň storno na default"), (True, [self.STORNO], False))
         self.assertEqual(self.gate("Přesuň rag na default"), (True, [OTHER], False))
@@ -2899,8 +2899,8 @@ class Round7Test(WorkerBase):
         self.assertEqual(J.short_names(["claude-server-my proj", "claude-server-my_proj"]),
                          {"claude-server-my proj": "my_proj#1", "claude-server-my_proj": "my_proj#2"})
         # the report of A2: two sessions, two names
-        items = [({"name": "claude-server-my proj", "to": KONTEXTA, "frm": "default"}, {"final": "switched"}),
-                 ({"name": "claude-server-my_proj", "to": KONTEXTA, "frm": "default"},
+        items = [({"name": "claude-server-my proj", "to": KORVETTA, "frm": "default"}, {"final": "switched"}),
+                 ({"name": "claude-server-my_proj", "to": KORVETTA, "frm": "default"},
                   {"final": "failed", "error": "typefail"})]
         one = JS.sentences(items, {}, self.env, JO)[0]
         self.assertIn("Přesunul jsem my_proj#1 na účet", one)
@@ -2910,7 +2910,7 @@ class Round7Test(WorkerBase):
     DUP = ("claude-server-a-yolo--dup", "claude-server-b-yolo--dup")
 
     def report(self, final, **st):
-        items = [({"name": n, "to": KONTEXTA, "frm": "default"}, dict(st, final=final)) for n in self.DUP]
+        items = [({"name": n, "to": KORVETTA, "frm": "default"}, dict(st, final=final)) for n in self.DUP]
         if final == "switched":
             items = [(dict(e, warn=True), s) for e, s in items]
         lines = JS.sentences(items, {}, self.env, JO)
@@ -2918,7 +2918,7 @@ class Round7Test(WorkerBase):
         return lines[0]
 
     def test_m3_every_sentence_keeps_two_dup_apart(self):
-        k = JO.acct_say(KONTEXTA)
+        k = JO.acct_say(KORVETTA)
         one = self.report("switched", mailError="x")
         self.assertIn(f"Přesunul jsem a-yolo--dup, b-yolo--dup na účet {k}.", one)
         self.assertIn("Pokyn pokračovat do a-yolo--dup jsem neposlal: x.", one)

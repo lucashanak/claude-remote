@@ -65,6 +65,7 @@ import os
 import re
 import secrets
 import time
+import unicodedata
 
 import jarvislib as J
 
@@ -105,13 +106,6 @@ DIALOG_KINDS = ("perm", "ask", "waiting")
 EPISODE_MS = 10 * 60 * 1000
 EXPIRE_MS = {"task": 2 * 3600 * 1000, "watch": 3600 * 1000, "reminder": 2 * 3600 * 1000, "incident": 10 * 60 * 1000,
              "closed": 2 * 3600 * 1000, "goal": 12 * 3600 * 1000}
-# F9 C: what a restart of the server interrupted is looked for once, this long after it (the sessions come back within
-# minutes), and stays worth telling this long
-CUT_NOTE_MS = 5 * 60 * 1000
-CUT_EXPIRE_MS = 2 * 3600 * 1000
-# its offer waits out what passes by itself instead of going out as a template; the last of its time it is told anyway
-CUT_HOLDS = ("gap", "conversation", "proposal", "question", "fresh", "switch", "time")
-CUT_LAST_MS = 15 * 60 * 1000
 OWNER_SIG = "waiting|" + J.OWNER_CZ
 INCIDENT_N = 8
 INCIDENT_WINDOW_MS = 60 * 1000
@@ -191,6 +185,10 @@ RULE_TTL_MS = 7 * 86400 * 1000
 RULES_MAX = 50
 REMIND_MAX_MS = 7 * 86400 * 1000
 REMIND_TEXT_MAX = 200
+# Lukáš's own ones, by cr-task or by voice (jarvisvoice)
+REMIND_LUKAS_MAX_MS = 400 * 86400 * 1000
+REMIND_LUKAS_OPEN = 200
+REMIND_LUKAS_TEXT_MAX = 380  # told whole: with "Připomínka: " it fits one alert (TEXT_MAX)
 # a prompt of Lukáš's that asks for silence; cr-rules from Jarvis's pane needs one (see cr_rules.py). Imperatives
 # only (rev-f3 MED2): "Proč jsi mi to nehlásil?" or "nechci teď nic měnit" are not a request to be silent.
 SILENCE_WORDS = re.compile(r"\bnehl[aá]s(?:te)?\b|\bnehlásit\b|přesta[nň]\w*\s+(?:to\s+|mi\s+)?hl[aá]sit"
@@ -216,37 +214,45 @@ def new_id(prefix, ms):
     return f"{prefix}-{t}-{secrets.token_hex(4)}"
 
 
-def hm(ms):
-    return time.strftime("%H:%M", time.localtime(ms / 1000))
+hm = J.hm
 
 
 def when_cz(ms, now):
-    """'15:30', 'zítra 7:00', '14. 11. 9:00' (local time)."""
-    d, n = datetime.datetime.fromtimestamp(ms / 1000), datetime.datetime.fromtimestamp(now / 1000)
+    """'15:30', 'zítra 7:00', '14. 11. 9:00', with the year when it is nearly a year away (Prague time)."""
+    d, n = J.local(ms), J.local(now)
     t = f"{d.hour}:{d.minute:02d}"
     if d.date() == n.date():
         return t
     if d.date() == (n + datetime.timedelta(days=1)).date():
         return "zítra " + t
-    return f"{d.day}. {d.month}. {t}"
+    return f"{d.day}. {d.month}. {f'{d.year} ' if abs((d - n).days) > 300 else ''}{t}"
 
 
 # ---------------------------------------------------------------------------------------------------------- time
 
-AT_RE = re.compile(r"([01]?\d|2[0-3])[:.]([0-5]\d)")
+AT_RE = re.compile(r"(?:(\d{4}-\d{2}-\d{2})[ T])?([01]?\d|2[0-3])[:.]([0-5]\d)")
 IN_RE = re.compile(r"(?:(\d{1,3})d)?(?:(\d{1,3})h)?(?:(\d{1,4})m)?")
 
 
-def parse_at(s, now):
-    """HH:MM -> ms of its next occurrence in local time (today, or tomorrow when it has passed). ValueError."""
+def parse_at(s, now, dated=False):
+    """HH:MM -> ms of its next occurrence in Prague time (today, or tomorrow when it has passed); with
+    `dated` also YYYY-MM-DD HH:MM -> that very moment, only ahead of now. An hour the spring skips moves on by it. ValueError."""
     m = AT_RE.fullmatch((s or "").strip())
-    if not m:
-        raise ValueError("čas je HH:MM, např. 15:30")
-    n = datetime.datetime.fromtimestamp(now / 1000)
-    t = n.replace(hour=int(m.group(1)), minute=int(m.group(2)), second=0, microsecond=0)
-    if t.timestamp() * 1000 <= now:
-        t += datetime.timedelta(days=1)
-    return int(t.timestamp() * 1000)
+    if not m or m.group(1) and not dated:
+        raise ValueError("čas je HH:MM, např. 15:30" + (", nebo YYYY-MM-DD HH:MM" if dated else ""))
+    n = J.local(now)
+    t = datetime.datetime(n.year, n.month, n.day, int(m.group(2)), int(m.group(3)))
+    if m.group(1):
+        try:
+            y, mo, d = map(int, m.group(1).split("-"))
+            t = t.replace(year=y, month=mo, day=d)
+        except ValueError:
+            raise ValueError(f"datum {m.group(1)} neexistuje") from None
+        if J.to_ms(t, now) <= now:
+            raise ValueError("tenhle čas už minul")
+        return J.to_ms(t, now)
+    ms = J.to_ms(t, now)
+    return ms if ms > now else J.to_ms(t + datetime.timedelta(days=1), now)
 
 
 def parse_in(s):
@@ -354,9 +360,11 @@ class Store:
         self.path = env.path(name)
         self.lock_path = env.path(name + ".lock")
 
+    TAIL = 1024 * 1024
+
     def lines(self):
         out = []
-        for line in J.read_tail(self.path, 1024 * 1024):
+        for line in J.read_tail(self.path, self.TAIL):
             try:
                 d = json.loads(line)
             except ValueError:
@@ -378,6 +386,7 @@ class Store:
         fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         try:
             os.write(fd, (json.dumps(d, ensure_ascii=False, separators=(",", ":")) + "\n").encode())
+            os.fsync(fd)
         finally:
             os.close(fd)
 
@@ -446,7 +455,8 @@ def session_keys(name, s=None):
 
 class Reminders(Store):
     """`<state>/reminders.jsonl`: events add (cr-task remind), cancelled (cr-task unremind), fired (jarvis-d).
-    A reminder's state is the fold of its events, as in tasks.jsonl."""
+    A reminder's state is the fold of its events, as in tasks.jsonl. Lukáš's may lie 400 days ahead, so more of it is read."""
+    TAIL = 16 * 1024 * 1024
 
     def __init__(self, env):
         super().__init__(env, "reminders.jsonl")
@@ -548,6 +558,13 @@ def clean(s, n):
     if len(t) > n:
         t = t[:n - 1].rstrip() + "…"
     return t
+
+
+def own_words(s, n):
+    """Lukáš's own text for his eyes and ears, as he said it: control characters and the length only. Never for Jarvis."""
+    s = unicodedata.normalize("NFC", s) if isinstance(s, str) else ""
+    s = " ".join("".join(" " if unicodedata.category(c) in ("Cc", "Cf", "Cs", "Co", "Zl", "Zp") else c for c in s).split())
+    return s if len(s) <= n else s[:n - 1].rstrip() + "…"
 
 
 BLOCK_CZ = {"perm": "chce povolení", "ask": "se ptá", "waiting": "čeká na tebe", "question": "se v odpovědi ptá",
@@ -705,7 +722,6 @@ class AlertWorker:
             "crashed": d("crashed"),
             "usageLvl": d("usageLvl"),
             "saver": _i(st.get("saver")),
-            "cutBoot": _i(st.get("cutBoot")),  # F9 C: the restart whose interrupted sessions were looked for
             "autoAt": _i(st.get("autoAt")),
             "answered": d("answered"),
             "usageDay": d("usageDay"),
@@ -719,7 +735,6 @@ class AlertWorker:
         # state that already counts it as done: a crash in between loses at most that one line, never repeats it.
         self.persist = persist or (lambda: None)
         self.present_at, self.presence_checked = None, 0
-        self.boot_checked = 0
         self.idea_checked = 0
         self.hb_at = 0
         self.summary = {}
@@ -793,7 +808,6 @@ class AlertWorker:
         self._safe("sources-f5c", self._sources_f5c, now, tasks, mails, sessions)
         saver = self._safe("saver", self._saver, now, sessions, self_name)
         route = self.wake_route(now, self_name, bool(saver))
-        self._safe("cut", self._cut_note, now, sessions, fold)
         self._safe("emit", self._emit, now, mode, sessions, tasks, mails, route is None)
         self._safe("round", self._round, now, mode, sessions, route is None, tasks, mails)
         self._safe("idea", self._idea, now, mode, sessions, self_name, route is None)
@@ -834,41 +848,15 @@ class AlertWorker:
             self.s["items"].append({"src": "incident", "kind": "incident", "at": now, "name": None,
                                     "text": "Hromadná událost: za minutu " + " a ".join(parts) + " sessions."})
 
-    def _cut_note(self, now, sessions, fold):
-        """F9 C: once per restart of the tmux server, what it interrupted in the middle of its work."""
-        if now - self.boot_checked < 60 * 1000:
-            return
-        self.boot_checked = now
-        import jarvisapprove as JAP
-        boot = JAP.server_start(self.mail)
-        if not sessions or not boot or boot == self.s["cutBoot"] or now - boot < CUT_NOTE_MS:
-            return
-        items, asked = JAP.cut_sessions(self.env, self.mail, sessions, now, fold, boot)
-        self.s["cutBoot"] = boot  # only now: an error above is tried again
-        text = JAP.cut_text(items, asked)
-        if text:
-            self.s["items"].append({"src": "incident", "sub": "cut" if items else "cut-asked", "kind": "incident",
-                                    "at": now, "name": None, "text": _cap(text)})
-
-    def _put_rest(self, args, now, sessions):
-        """F9 C: what did not fit into a decided proposal (`args.rest`) is told again, so a wake offers it next."""
-        import jarvisapprove as JAP
-        rest = [n for n in args.get("rest") or () if isinstance(n, str)]
-        if args.get("owner"):
-            for n in rest:
-                b = self.s["blocks"].get(n) or {}
-                if b.get("sig") == OWNER_SIG:
-                    b["told"] = False
-                    self.s["recent"].pop(n, None)
-                    self.s["answered"].pop(f"{b['kind']}|{n}", None)
-        elif args.get("cut") and JAP.server_start(self.mail) == args.get("boot") \
-                and now - args["boot"] < JAP.CUT_FRESH_MS:
-            # only one that surely went on is dropped: this runs once, and typing or copy-mode right now passes
-            text = JAP.cut_text([{"name": n} for n in rest for s in [sessions.get(n) or {}] if s.get("state") == "idle"
-                                 and not JAP.cut_gone(self.mail, {"to": n, "boot": args["boot"], "cutPid": s.get("pid")})], [])
-            if text:
-                self.s["items"].append({"src": "incident", "sub": "cut", "kind": "incident", "at": now, "name": None,
-                                        "text": _cap(text)})
+    def _put_rest(self, args):
+        """F9 C: the sessions on another account's dialog that did not fit into a decided proposal (`args.rest`) are told
+        again, so a wake offers them next."""
+        for n in args.get("rest") or () if args.get("owner") else ():
+            b = (self.s["blocks"].get(n) or {}) if isinstance(n, str) else {}
+            if b.get("sig") == OWNER_SIG:
+                b["told"] = False
+                self.s["recent"].pop(n, None)
+                self.s["answered"].pop(f"{b['kind']}|{n}", None)
 
     # ------------------------------------------------------------------ blocks
 
@@ -1063,7 +1051,7 @@ class AlertWorker:
                           text=f"Otázka od {short} mezitím přestala platit, vaši odpověď jsem neposlal.{box}"
                           if ev == "question-gone" else
                           f"Vaši odpověď pro {short} se do půl hodiny nepodařilo doručit, neposlal jsem ji.{box}")
-            if rec.get("auto") in ("push", "cut") and rec.get("inBox") and ev in ("push-gone", "cut-gone", "expired"):
+            if rec.get("auto") in ("push", "restart") and rec.get("inBox") and ev in ("push-gone", "restart-gone", "expired"):
                 self._add(now, src="approve", sub="push", name=rec.get("to"), at=e["at"],
                           text=f"Popohnání {J.short_name(rec.get('to') or '?')} jsem zastavil, ale můj řádek zůstal v jejím "
                                f"poli. Smažte ho, prosím.")
@@ -1124,7 +1112,7 @@ class AlertWorker:
             ox = max(ox, e["at"])
             # only when the offered ones are off the list: after a "no" the next proposal would name the same ones again
             if e.get("kind") == "approve" and (e.get("ev") == "done" or e.get("ev") == "expired" and e.get("reason") == "gone"):
-                self._put_rest((ops.get(e.get("id")) or {}).get("args") or {}, now, sessions)
+                self._put_rest((ops.get(e.get("id")) or {}).get("args") or {})
             if e.get("ev") == "closed" and e.get("by") == "jarvis" and isinstance(e.get("name"), str):
                 self._add(now, src="closed", sub="closed", name=e["name"], at=e["at"],
                           text=f"Zavřel jsem {J.short_name(e['name'])}.")
@@ -1159,8 +1147,13 @@ class AlertWorker:
             def guard(rs, rid=r["id"]):
                 return None if (rs.get(rid) or {}).get("state") == "open" else "closed"
             if self.reminders.append({"v": 1, "at": now, "ev": "fired", "id": r["id"]}, guard) is None:
-                self._add(now, src="reminder", sub="reminder", at=r["due"],
-                          text="Připomínka: " + (clean(r.get("text"), REMIND_TEXT_MAX) or "bez textu"))
+                mine = r.get("by") == "lukas"
+                text = clean(r.get("text"), REMIND_LUKAS_TEXT_MAX if mine else REMIND_TEXT_MAX)
+                own = own_words(r.get("text"), REMIND_LUKAS_TEXT_MAX) if mine else text
+                # what the filter for Jarvis would hide or shorten goes to Lukáš straight, in his own words (`say`)
+                self._add(now, src="reminder", sub="reminder", rid=r["id"], at=r["due"], text="Připomínka: " + (text or "bez textu"),
+                          **({"say": "Připomínka: " + own} if own and own != text else {}))
+
     # ------------------------------------------------------------------ F5c sources: stuck, crashed, usage
 
     def _sources_f5c(self, now, tasks, mails, sessions):
@@ -1272,9 +1265,9 @@ class AlertWorker:
         # §3 point 1: a fired watch and a reminder are things Lukáš asked to hear (HNED), like a task's result; `info`
         # stays for news that is no reason to disturb him (the watch vibrates on block|done|incident)
         it["kind"] = TEMPLATE_KIND[it["src"]]
-        key = (it["src"], it.get("sub"), it.get("task"), it.get("name"), it.get("at"), it.get("acct"))
-        if any((i["src"], i.get("sub"), i.get("task"), i.get("name"), i.get("at"), i.get("acct")) == key
-               for i in self.s["items"]):
+        keys = ("src", "sub", "task", "name", "at", "acct", "rid")  # `rid`: two reminders may be due at the same moment
+        key = tuple(it.get(k) for k in keys)
+        if any(tuple(i.get(k) for k in keys) == key for i in self.s["items"]):
             return
         self.s["items"].append(it)
 
@@ -1313,7 +1306,7 @@ class AlertWorker:
             self.s["later"] = []
         keep = []
         for it in self.s["items"]:
-            if now - _i(it.get("at")) > (CUT_EXPIRE_MS if it.get("sub") == "cut" else EXPIRE_MS.get(it["src"], 3600 * 1000)):
+            if now - _i(it.get("at")) > EXPIRE_MS.get(it["src"], 3600 * 1000):
                 continue  # stale: never told late
             if self.rules.silenced(it, now, sessions, rules):
                 continue
@@ -1370,17 +1363,16 @@ class AlertWorker:
                 text = it.get("text") or ""
             e = {"src": it["src"], "sub": it.get("sub"), "name": it.get("name"), "kind": it["kind"], "text": text,
                  "orig": dict(it)}  # the item itself, so a fallback the mode holds back can put it back
-            if it.get("task"):
-                e["task"] = it["task"]
+            e.update({k: it[k] for k in ("task", "say") if it.get(k)})
             due.append((e, ("item", id(it))))
         to_wake, to_tpl, quiet = [], [], []
         for e, ref in due:
             if wake_on and wake_allowed(e, mode) and self._answered(e, ref, now):
                 quiet.append((e, ref))  # r1125 P2: Jarvis answered exactly this already; neither a wake nor a line
-            elif wake_on and wake_allowed(e, mode) and e["src"] != "auto":  # his own step is no news to him
+            elif wake_on and wake_allowed(e, mode) and e["src"] != "auto" and not e.get("say"):  # his own step is no news to him
                 if not busy:
                     to_wake.append((e, ref))
-                elif e["src"] == "incident" and e["sub"] != "cut" or (put_off and blocking_item(e)):
+                elif e["src"] == "incident" or (put_off and blocking_item(e)):
                     to_tpl.append((e, ref))  # an incident never waits behind a wake
             elif allowed_by_mode(e, mode):
                 to_tpl.append((e, ref))
@@ -1401,7 +1393,7 @@ class AlertWorker:
         if any(e["src"] != "incident" for e, _ in chosen):
             self.s["lastEmit"] = now
         if to_wake:
-            self._new_batch(now, [e for e, _ in to_wake], urgent=any(e["src"] == "incident" and e["sub"] != "cut" for e, _ in to_wake),
+            self._new_batch(now, [e for e, _ in to_wake], urgent=any(e["src"] == "incident" for e, _ in to_wake),
                             last_emit=before)
         self._template(now, [e for e, _ in to_tpl])
 
@@ -1524,6 +1516,7 @@ class AlertWorker:
             if back:
                 self._persist()
             return
+        entries = [dict(e, text=e["say"]) if e.get("say") else e for e in entries]
         incidents = [e for e in entries if e["src"] == "incident"]
         rest = [e for e in entries if e["src"] != "incident"]
         lines = []
@@ -1896,15 +1889,11 @@ class AlertWorker:
         the pending items and blocks and is told later, as F3 holds things in a mode; perm/ask and incidents go out
         in every mode."""
         self.s["wb"] = None
-        entries, held, waits = [], 0, 0
+        entries, held = [], 0
         if wb.get("pasteAt"):
             wb = self._put_later(wb)  # F9 S1: he read the wake, what it did not offer comes back
         for e in wb["entries"]:
             if e["src"] == "round" or not self._still_current(e):
-                continue
-            if e["src"] == "incident" and e.get("sub") == "cut" and str(why).removeprefix("hold:") in CUT_HOLDS \
-                    and now - _i((e.get("orig") or {}).get("at")) < CUT_EXPIRE_MS - CUT_LAST_MS:
-                waits += self._requeue(e)
                 continue
             if allowed_by_mode(e, mode) or always_told(e):
                 entries.append(e)
@@ -1913,9 +1902,6 @@ class AlertWorker:
         if wb.get("pasteAt"):
             entries += self.auto_entries(max(_i(wb["pasteAt"]), self.s["autoAt"]), now)
             self.s["autoAt"] = now
-        if waits and not entries and not held:
-            self._persist()  # nothing was told: no fallback for the guard to count
-            return
         self.log(f"wake {wb['id']}: šablona místo Jarvise ({why})")
         with self.mail.lock():
             self.mail.log("wake-fallback", wake=wb["id"], why=str(why)[:60], told=len(entries), held=held)
@@ -1965,8 +1951,8 @@ class AlertWorker:
         out = []
         try:
             for e in self.mail.auto_steps(since, until):
-                if e.get("kind") in ("push", "goal"):
-                    continue  # F6b: Lukáš approved the goal with this rule (F9: and its message to the lead); the delta, the morning line and the audit show it
+                if e.get("kind") in self.M.SHORT_AUTO or e.get("kind") == "goal":
+                    continue  # a restart has its own line (jarvisrestart); F6b: Lukáš approved the goal with this rule (F9: and its message to the lead); the delta, the morning line and the audit show it
                 short = J.short_name(e.get("to") or "") if e.get("to") else "session"
                 text = (f"Poslal jsem {short} pokyn pokračovat po obnově limitu" if e.get("kind") == "resume"
                         else f"Popohnal jsem {short} k dokončení úkolu")

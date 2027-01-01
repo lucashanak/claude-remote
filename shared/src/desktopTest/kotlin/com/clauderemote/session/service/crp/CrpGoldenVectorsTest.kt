@@ -3,6 +3,7 @@ package com.clauderemote.session.service.crp
 import com.clauderemote.session.service.crp.CrpGolden.hex
 import com.clauderemote.session.service.crp.CrpGolden.toHex
 import com.clauderemote.session.service.crp.codec.Crp
+import com.clauderemote.session.service.crp.codec.CrpCmd
 import com.clauderemote.session.service.crp.codec.CrpCodec
 import com.clauderemote.session.service.crp.codec.CrpDecoder
 import com.clauderemote.session.service.crp.codec.CrpDir
@@ -23,7 +24,7 @@ import kotlin.test.assertTrue
 import kotlin.test.fail
 
 /**
- * B0-spec §10 / zadání 1A: every one of the 74 golden vectors. Each `(conn, dir)` stream decodes to exactly its
+ * B0-spec §10 / zadání 1A: every one of the 79 golden vectors. Each `(conn, dir)` stream decodes to exactly its
  * recorded frames (whole, byte by byte, and in random pieces), every frame re-encodes to exactly its `hex` (from the
  * recorded header and from the decoded one), and each negative vector ends in its recorded error.
  */
@@ -115,19 +116,19 @@ class CrpGoldenVectorsTest {
     fun everyVectorOfTheIndexDecodesReEncodesOrFailsAsRecorded() {
         val index = CrpGolden.index()
         val ids = CrpGolden.ids()
-        assertEquals(74, index["count"]!!.jsonPrimitive.content.toInt())
-        assertEquals(74, ids.size)
+        assertEquals(81, index["count"]!!.jsonPrimitive.content.toInt())
+        assertEquals(81, ids.size)
         var pos = 0
         var neg = 0
         for (id in ids) {
             val v = CrpGolden.load(id)
             if ("frames" in v) { checkPositive(id); pos++ } else { checkNegative(id); neg++ }
         }
-        assertEquals(62, pos)
+        assertEquals(69, pos)
         assertEquals(12, neg)
-        // D7: the test read every file of the directory (74 vectors + index), not a cached subset
+        // D7: the test read every file of the directory (81 vectors + index), not a cached subset
         val onDisk = CrpGolden.dir.listFiles()!!.map { it.name }.filter { it.endsWith(".json") }.toSet()
-        assertEquals(75, onDisk.size, "files in protocol/crp/golden")
+        assertEquals(82, onDisk.size, "files in protocol/crp/golden")
         assertTrue(CrpGolden.read.containsAll(onDisk), "not read: ${onDisk - CrpGolden.read}")
     }
 
@@ -153,6 +154,22 @@ class CrpGoldenVectorsTest {
         assertEquals(setOf(CrpInOnce.APPLIED, CrpInOnce.REFUSED, CrpInOnce.UNKNOWN, CrpInOnce.DUP), seen)
         val welcome = CrpGolden.frames(CrpGolden.byNumber("46")).single { it.typeName == "WELCOME" }.header
         assertTrue(CrpInOnce.FEAT in welcome["feats"]!!.jsonArray.map { it.jsonPrimitive.content })
+    }
+
+    /** B7: the frames of 65–69 as the client reads them: the feature, `exp` of a write, and the codes. */
+    @Test
+    fun rpcCmdNamesAreTheOnesOfTheVectors() {
+        val welcome = CrpGolden.frames(CrpGolden.byNumber("65")).single { it.typeName == "WELCOME" }.header
+        val feats = welcome["feats"]!!.jsonArray.map { it.jsonPrimitive.content }
+        assertTrue("rpc.exec" in feats && CrpCmd.FEAT in feats, "$feats")
+        val v68 = CrpGolden.byNumber("68")
+        assertTrue(CrpGolden.frames(v68).any { CrpGolden.str(it.header["code"]) == CrpCmd.EXPIRED })
+        for (c in CrpGolden.expect(v68)["cases"]!!.jsonArray.map { it.jsonObject }) {
+            val exp = c["exp"]!!.jsonPrimitive.content.toLongOrNull()
+            val write = CrpGolden.str(c["tag"]) != "closed.list"
+            val refused = write && (exp == null || exp > c["now"]!!.jsonPrimitive.content.toLong() + CrpCmd.EXP_AHEAD_MS)
+            assertEquals(if (refused) "exp" else null, CrpGolden.str(c["rule"]), "$c")
+        }
     }
 
     @Test

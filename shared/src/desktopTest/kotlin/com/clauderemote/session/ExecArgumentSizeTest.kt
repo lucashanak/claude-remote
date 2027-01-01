@@ -96,13 +96,13 @@ class ExecArgumentSizeTest {
 
     private val record = ClosedRecord(
         1, "2026-11-06T17:20:03Z", "claude-server-claude-remote--relay-design-davka-1", "11111111-2222-3333-4444-555555555555",
-        "aaaaaaaa-2222-3333-4444-555555555555", null, "/home/lucas/projects/a-rather-long-folder-name/with/depth",
-        "/home/lucas/projects/a-rather-long-folder-name/with/depth", "hanakl-nekrachni-cz", "SONNET", "AUTO", emptyList(), null, null,
+        "aaaaaaaa-2222-3333-4444-555555555555", null, "/home/user/projects/a-rather-long-folder-name/with/depth",
+        "/home/user/projects/a-rather-long-folder-name/with/depth", "havell-nordlicht-xx", "SONNET", "AUTO", emptyList(), null, null,
         null, null, "app:android-706cbd7b", true, null,
     )
 
     /**
-     * D3: the four scripts that now go on stdin, each rendered through its PRODUCTION caller: the close's facts check
+     * D3 and the free text: the scripts that now go on stdin, each rendered through its PRODUCTION caller: the close's facts check
      * and the close itself through the orchestrator's own pendingCloses wiring (`CloseFactsCheck`, `forgetSession`),
      * the restore through `restoreClosed` (a session of its own) and the `cr-session` install through the bootstrap's
      * `installSessionOps`. Name -> (request, stdin).
@@ -113,7 +113,7 @@ class ExecArgumentSizeTest {
         val o = SessionOrchestrator(storage, tabs, sessions).also { it.connectionRegistry.bootstrap = NoBootstrap() }
         val exec = CapturingExec().also { o.connectionRegistry.remoteExec = it }
         val tab = com.clauderemote.model.ClaudeSession(
-            id = "t1", server = server, folder = "/home/lucas/projects/a-rather-long-folder-name/with/depth", mode = ClaudeMode.YOLO,
+            id = "t1", server = server, folder = "/home/user/projects/a-rather-long-folder-name/with/depth", mode = ClaudeMode.YOLO,
             model = ClaudeModel.DEFAULT, tmuxSessionName = names[0], connectionType = com.clauderemote.model.ConnectionType.SSH,
         )
         tabs.addTab(tab)
@@ -126,6 +126,11 @@ class ExecArgumentSizeTest {
             fun script(marker: String) = exec.sent.firstOrNull { it.stdin?.toString(Charsets.UTF_8)?.contains(marker) == true }
             out["close facts (closeFactsCommand)"] = script(CloseFactsCommands.END) ?: fail("no facts exec: ${exec.commands}")
             out["close (closeCommand)"] = script(ManifestCommands.CLOSE_KILL_PREFIX) ?: fail("no close exec: ${exec.commands}")
+
+            // a free text of any length (notification, watch, Velín, Jarvis' voice)
+            tabs.addTab(tab)
+            runBlocking { o.claudeControlForTest.sendCheckedReply(tab.id, com.clauderemote.session.service.ServerExpectation.Idle, LONG_TEXT, emptyInput = true) }
+            out["free text (sendCheckedReply)"] = script("„“…„“…") ?: fail("no reply exec: ${exec.commands}")
 
             val ch = RecordingChannel("CR_RESTORE EXISTS -\n\n${StdinScript.MARK}0\n")
             val session = com.jcraft.jsch.FakeSession(channels = { ch })
@@ -167,7 +172,7 @@ class ExecArgumentSizeTest {
     private fun sent(): Map<String, String> {
         val sessions = SessionStorage(FakeKeyValueStore())
         names.forEachIndexed { i, n ->
-            sessions.upsert(PersistedSession(id = "s$i", serverId = server.id, folder = "/home/lucas/projects/p$i", tmuxSessionName = n))
+            sessions.upsert(PersistedSession(id = "s$i", serverId = server.id, folder = "/home/user/projects/p$i", tmuxSessionName = n))
         }
         val o = SessionOrchestrator(storage, tabs, sessions).also { it.connectionRegistry.bootstrap = NoBootstrap() }
         val exec = CapturingExec().also { o.connectionRegistry.remoteExec = it }
@@ -181,8 +186,8 @@ class ExecArgumentSizeTest {
             out["tombstone clear (clearTombstone)"] = exec.commands.last()
         }
         out["launch (buildFreshCreateCommand)"] = ClaudeConfig.buildFreshCreateCommand(
-            names[0], "/home/lucas/projects/a-rather-long-folder-name/with/depth", ClaudeMode.YOLO, ClaudeModel.DEFAULT,
-            "11111111-2222-3333-4444-555555555555", accountSlug = "hanakl-nekrachni-cz", nonce = "a1b2c3d4e5f6",
+            names[0], "/home/user/projects/a-rather-long-folder-name/with/depth", ClaudeMode.YOLO, ClaudeModel.DEFAULT,
+            "11111111-2222-3333-4444-555555555555", accountSlug = "havell-nordlicht-xx", nonce = "a1b2c3d4e5f6",
         )
         out["launch cleanup (buildOwnSessionCleanupCommand)"] = ClaudeConfig.buildOwnSessionCleanupCommand(names[0], "a1b2c3d4e5f6")
         out["reconcile, 58 sessions (reconcileAll)"] = ManifestCommands.reconcileAll(names)
@@ -194,7 +199,7 @@ class ExecArgumentSizeTest {
         // kolo 5 W5: the rename and its check with the longest names TmuxNameParser.build makes — the alias at
         // ALIAS_MAX, the folder (a 255-byte basename) cut to what the name leaves it, a server name of 64 characters
         // (no limit in the app: an assumption), and in the worst bytes: `'`, which the shell quoting makes 4 bytes
-        for ((what, ch) in listOf("ASCII" to "a", "apostrophes" to "'", "3-byte" to "„")) {
+        for ((what, ch) in listOf("ASCII" to "a", "apostrophes" to "'", "3-byte" to "„", "hashes" to "#")) {
             val server = "s".repeat(64)
             val longest = { alias: String -> TmuxNameParser.build(server, "/home/u/" + ch.repeat(255), isYolo = true, alias = alias) }
             val a = longest(ch.repeat(200)); val b = longest("b" + ch.repeat(199))
@@ -228,11 +233,33 @@ class ExecArgumentSizeTest {
             )
         }
         sentOnStdin().forEach { (what, s) -> out[what] = s.cmd }
+        // the voice assistant: a long dictation, and the longest text sent into a session
+        SessionOrchestrator(storage, tabs, null).let { v ->
+            tabs.addTab(
+                com.clauderemote.model.ClaudeSession(
+                    id = "jarvis", server = server, folder = "/", mode = ClaudeMode.YOLO, model = ClaudeModel.DEFAULT,
+                    tmuxSessionName = QuickAccess.JARVIS_TMUX_NAME, connectionType = com.clauderemote.model.ConnectionType.SSH,
+                    status = com.clauderemote.model.SessionStatus.ACTIVE,
+                ),
+            )
+            val voice = CapturingExec { _, _ -> "" }.also { v.connectionRegistry.remoteExec = it; v.connectionRegistry.bootstrap = NoBootstrap() }
+            v.voiceExecForTest = { cmd, _ -> out["voice dictation (cr-voice submit)"] = cmd; null }
+            v.claudeControlForTest.routeOverride = { com.clauderemote.session.service.ClaudeControlService.InputRoute({ true }, { true }) }
+            val status = SessionOrchestrator::class.java.getDeclaredField("statusService").also { it.isAccessible = true }.get(v) as com.clauderemote.session.service.StatusService
+            status.updateActivity("jarvis", com.clauderemote.model.SessionActivity.WAITING_FOR_INPUT)
+            try {
+                runBlocking {
+                    v.voiceRun(com.clauderemote.voice.assistant.VoiceCommand.submit("d", "„“…".repeat(20_000), 1))
+                    v.sendVoiceToJarvis("a'".repeat(1_500), com.clauderemote.session.service.ReplyGuard.Once("d-1"))
+                }
+            } finally { v.shutdownForTest(); tabs.removeTab("jarvis") }
+            out["voice item into a session"] = voice.sent.firstOrNull { it.stdin?.decodeToString()?.contains("[diktát]") == true }?.cmd ?: fail("not sent: ${voice.commands}")
+        }
         // F5f kontrakt A: the poll, the claim, the give-back and the result, with the longest name and `ops` a request
         // may carry in their worst bytes (3-byte letters; the result's error at its 300-char cap)
         val sw = com.clauderemote.session.service.SessionSwitchRequest(
-            "sw-20261207T070200-3f9a", 1L, 2L, "„".repeat(TmuxNameParser.NAME_MAX), "573641f8-f3de-48dc-9a85-51df9bceeb9f",
-            "default", "lukas-kontexta-cz", "x".repeat(300), "x-" + "a".repeat(80),
+            "sw-20261207T070200-3f9a", 1L, 2L, "„".repeat(TmuxNameParser.NAME_MAX), "aa000001-0000-4000-8000-000000000001",
+            "default", "libor-korvetta-xx", "x".repeat(300), "x-" + "a".repeat(80),
         )
         out["session switch poll (SessionSwitch.POLL)"] = com.clauderemote.session.service.SessionSwitch.POLL
         out["session switch claim (claimCommand)"] = com.clauderemote.session.service.SessionSwitch.claimCommand(sw)
@@ -241,14 +268,6 @@ class ExecArgumentSizeTest {
         out["session switch result (resultCommand)"] = com.clauderemote.session.service.SessionSwitch.resultCommand(
             sw.id, com.clauderemote.session.service.SessionSwitch.resultJson(sw, "i".repeat(64), 1L, false, "„".repeat(300)),
         )
-        // Jarvis' conversation mode (F5a): the longest spoken prompt in its worst forms — 3-byte typography, and
-        // apostrophes, which the shell quoting turns into 4 bytes each
-        for ((what, unit) in listOf("3-byte" to "„“…", "apostrophes" to "a'", "2-byte, ending in ;" to "ěščř;")) {
-            out["Jarvis voice prompt, $what (ReplyGuard.serverCommand, emptyInput)"] = com.clauderemote.session.service.ReplyGuard.serverCommand(
-                com.clauderemote.session.QuickAccess.JARVIS_TMUX_NAME, com.clauderemote.session.service.ServerExpectation.Idle,
-                com.clauderemote.voice.conversation.TalkWords.prompt(unit.repeat(3_000)), emptyInput = true,
-            )
-        }
         return out
     }
 
@@ -274,15 +293,18 @@ class ExecArgumentSizeTest {
     }
 
     /**
-     * D3: the four scripts go on stdin behind [StdinScript.EXEC], byte for byte the builder's text (what used to be the
+     * D3 and the free text: the scripts go on stdin behind [StdinScript.EXEC], byte for byte the builder's text (what used to be the
      * request), then the end line — the same script, only delivered differently. The request is a few hundred bytes.
      */
-    @Test fun theFourBigScriptsGoOnStdinUnchangedBehindTheShortLauncher() {
+    @Test fun theBigScriptsGoOnStdinUnchangedBehindTheShortLauncher() {
         val expected = mapOf(
             "close facts (closeFactsCommand)" to CloseFactsCommands.closeFactsCommand(names[0], null),
             "close (closeCommand)" to null,
             "restore closed (restoreCommand)" to SessionRestore.restoreCommand(record),
             "cr-session install (SessionOpsScript.INSTALL_COMMAND)" to SessionOpsScript.INSTALL_COMMAND,
+            "free text (sendCheckedReply)" to com.clauderemote.session.service.ReplyGuard.serverCommand(
+                names[0], com.clauderemote.session.service.ServerExpectation.Idle, LONG_TEXT, emptyInput = true,
+            ),
         )
         val sent = sentOnStdin()
         assertEquals(expected.keys, sent.keys)
@@ -315,6 +337,7 @@ class ExecArgumentSizeTest {
 
     private companion object {
         const val LIMIT = 4096
+        val LONG_TEXT = "„“…".repeat(3_000)
         /** Size at 18faa58 (bytes) -> ceiling. The reconcile grows ~65 B per session (5 019 B at 58). */
         val KNOWN_OVER = mapOf(
             "reconcile, 58 sessions (reconcileAll)" to 6 * 1024, // 5 019; F0 (Jarvis) sekce opened: 5 341; davka-fav sekce fav: 5 456, kolo 2 (jen běžný soubor, bez \r): 5 543

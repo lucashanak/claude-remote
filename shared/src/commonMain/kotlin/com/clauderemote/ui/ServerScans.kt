@@ -12,11 +12,13 @@ import com.clauderemote.session.ClaudeHistoryScanner
 internal fun mergeRemoteScan(perServer: Map<String, List<RemoteSession>?>, last: List<RemoteSession>): List<RemoteSession> =
     perServer.flatMap { (id, scanned) -> scanned ?: last.filter { it.server.id == id } }
 
-/** The past conversations of all servers; [failed] = names of the servers whose last scan did not come back. */
+/** The past conversations of all servers; [failed] = names of the servers whose last scan did not come back,
+ * [incomplete] = of those whose answer was cut short. */
 internal data class HistoryList(
     val sessions: List<ClaudeHistorySession> = emptyList(),
     val totals: Map<String, Int> = emptyMap(),
     val failed: List<String> = emptyList(),
+    val incomplete: List<String> = emptyList(),
 ) {
     val totalCount: Int get() = totals.values.sum()
 }
@@ -28,6 +30,7 @@ internal fun mergeHistory(last: HistoryList, results: List<Pair<SshServer, Claud
         .sortedByDescending { it.lastModifiedEpoch },
     totals = results.associate { (server, r) -> server.id to if (r.failed) last.totals[server.id] ?: 0 else r.totalCount },
     failed = results.filter { it.second.failed }.map { it.first.name },
+    incomplete = results.filter { !it.second.failed && !it.second.complete }.map { it.first.name },
 )
 
 /**

@@ -22,8 +22,8 @@ class AccountColorStorageTest {
 
     @Test
     fun derivedColourIsStableForTheSameSlug() {
-        val a = AccountColorStorage.derivedColorFor("lukas@kontexta.cz")
-        val b = AccountColorStorage.derivedColorFor("lukas@kontexta.cz")
+        val a = AccountColorStorage.derivedColorFor("libor@korvetta.xx")
+        val b = AccountColorStorage.derivedColorFor("libor@korvetta.xx")
         assertEquals(a, b)
     }
 
@@ -31,7 +31,7 @@ class AccountColorStorageTest {
     fun assignGivesDistinctColoursToRealAccounts() {
         // Per-slug hashing collided on exactly these three, which is why assign()
         // exists — two identically-coloured chips defeat the point.
-        val slugs = listOf("default", "lukas@kontexta.cz", "hanakl@nekrachni.cz")
+        val slugs = listOf("default", "libor@korvetta.xx", "havell@nordlicht.xx")
         val colors = store().assign(slugs)
         assertEquals(slugs.size, colors.values.toSet().size, "expected distinct colours, got $colors")
     }
@@ -84,10 +84,10 @@ class AccountColorStorageTest {
     fun accountsDoNotBleedIntoEachOther() {
         val prefs = FakeKeyValueStore()
         val s = AccountColorStorage(prefs)
-        s.set("a@x.cz", CRAccent.Mint)
-        s.set("b@y.cz", CRAccent.Amber)
-        assertEquals(CRAccent.Mint, s.chosen("a@x.cz"))
-        assertEquals(CRAccent.Amber, s.chosen("b@y.cz"))
+        s.set("a@x.xx", CRAccent.Mint)
+        s.set("b@y.xx", CRAccent.Amber)
+        assertEquals(CRAccent.Mint, s.chosen("a@x.xx"))
+        assertEquals(CRAccent.Amber, s.chosen("b@y.xx"))
     }
 
     @Test
@@ -96,8 +96,8 @@ class AccountColorStorageTest {
         // check the key isn't split on the wrong character.
         val prefs = FakeKeyValueStore()
         val s = AccountColorStorage(prefs)
-        s.set("hanakl@nekrachni.cz", CRAccent.Violet)
-        assertEquals(CRAccent.Violet, AccountColorStorage(prefs).chosen("hanakl@nekrachni.cz"))
+        s.set("havell@nordlicht.xx", CRAccent.Violet)
+        assertEquals(CRAccent.Violet, AccountColorStorage(prefs).chosen("havell@nordlicht.xx"))
     }
 
     @Test

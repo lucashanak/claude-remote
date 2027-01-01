@@ -434,15 +434,14 @@ object TalkWords {
     /** What Jarvis' CLAUDE.md and the hook (`cr-mail prompt-seen`) recognise as a spoken message. */
     const val PREFIX = "[hlas] "
     /**
-     * The prompt's size as the reply command carries it: UTF-8, single-quoted with every `'` as `'\''` (4 bytes), and
-     * a trailing `;` escaped for tmux. The cap keeps the whole exec argument under 4 KB (ExecArgumentSizeTest): the
-     * command around it is ~1.8 KB.
+     * The prompt's size as the reply command carries it: UTF-8, single-quoted with every `'` as `'\''` (4 bytes). A spoken
+     * message has no reason to be longer (the cap comes from when it was an exec argument; now it goes on stdin).
      */
     const val MAX_QUOTED_BYTES = 1_900
 
     /**
      * Control and format characters (ESC, BEL, DEL, C1, bidi and zero-width marks) and the Unicode line/paragraph
-     * separators: `send-keys -l` would type them into Jarvis' pane as they are.
+     * separators: they would get into Jarvis' pane as they are.
      */
     private val INVISIBLE = Regex("[\\p{Cc}\\p{Cf}\\u2028\\u2029]")
     private val SPACES = Regex("\\s+")
@@ -457,12 +456,15 @@ object TalkWords {
      * F5c: the text of "Ano"/"Odpovědět" on Jarvis' notification — the same cleaning and cap as [prompt], without the
      * spoken prefix (it is typed, not heard). Empty = nothing to send.
      */
-    fun plain(typed: String): String {
+    fun plain(typed: String): String = fit(line(typed))
+
+    /** [plain] without the cap: for a caller that sends the whole text or none of it. */
+    internal fun line(typed: String): String {
         val t = typed.replace(INVISIBLE, " ").replace(SPACES, " ").trim()
         if (t.isEmpty()) return t
         // rev-f5c-app M3: a leading "/" is a slash command and "!" the bash mode in Claude Code's input. A space in
         // front might be trimmed by the input box, so a visible neutral mark goes first and keeps it plain text.
-        return fit(if (t[0] == '/' || t[0] == '!') NEUTRAL + t else t)
+        return if (t[0] == '/' || t[0] == '!') NEUTRAL + t else t
     }
 
     /** What goes in front of a typed answer starting with "/" or "!". */

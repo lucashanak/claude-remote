@@ -6,6 +6,8 @@ import com.clauderemote.session.service.CommFlags
 import com.clauderemote.session.service.ExecUnavailable
 import com.clauderemote.session.service.ExecUnavailableReason
 import com.clauderemote.session.service.PollSkipLog
+import com.clauderemote.session.service.crp.layer.CrpFirst
+import com.clauderemote.session.service.crp.layer.TaggedExec
 import com.clauderemote.model.SshServer
 import com.clauderemote.util.FileLogger
 import kotlinx.coroutines.CoroutineScope
@@ -119,41 +121,43 @@ class SessionStatusPoller(
             attempt++
             try {
                 val statCmd = buildCmd(claudeSessionIdProvider())
-                // Prefer the tab's live main connection (exec channel only, no
-                // handshake); a dedicated short-lived session is the exception,
-                // not the steady state.
-                val shared = liveSession()?.takeIf { it.isConnected }
-                val raw = if (viaExec()) {
-                    try {
-                        SshSessionHelper.withSession(server, timeout = 10_000, allowFresh = false, periodic = true) { sess ->
-                            execStat(sess, statCmd)
+                val raw = CrpFirst.read(server.id, TaggedExec.OMC_STATUS, statCmd, totalMs = POLL_MS, periodic = true) { leftMs ->
+                    // Prefer the tab's live main connection (exec channel only, no
+                    // handshake); a dedicated short-lived session is the exception,
+                    // not the steady state.
+                    val shared = liveSession()?.takeIf { it.isConnected }
+                    if (viaExec()) {
+                        try {
+                            SshSessionHelper.withSession(server, timeout = 10_000, allowFresh = false, periodic = true) { sess ->
+                                execStat(sess, statCmd, leftMs)
+                            }
+                        } catch (e: ExecUnavailable) {
+                            // C1 priority class: no poll permit = skip this tick quietly (no error line, no backoff)
+                            if (e.reason == ExecUnavailableReason.GATE_TIMEOUT) { PollSkipLog.skipped(server.id, PollSkipLog.STATUS); null }
+                            else if (e.reason != ExecUnavailableReason.NOT_UP) throw e
+                            else if (shared == null) null else onOwnSession(shared, statCmd, leftMs)
                         }
-                    } catch (e: ExecUnavailable) {
-                        // C1 priority class: no poll permit = skip this tick quietly (no error line, no backoff)
-                        if (e.reason == ExecUnavailableReason.GATE_TIMEOUT) { PollSkipLog.skipped(server.id, PollSkipLog.STATUS); null }
-                        else if (e.reason != ExecUnavailableReason.NOT_UP) throw e
-                        else if (shared == null) null else onOwnSession(shared, statCmd)
-                    }
-                } else if (shared != null) {
-                    // Exec routing off (kill switch, legacy server): counted where the shells are packed.
-                    onOwnSession(shared, statCmd)
-                } else {
-                    // No live session: with the pool on, no fresh handshake per tick outside the pool's limits (skip it).
-                    try {
-                        SshSessionHelper.withSession(server, timeout = 10_000, allowFresh = !CommFlags.effectiveFor(server.id).pool, periodic = true) { sess ->
-                            execStat(sess, statCmd)
-                        }
-                    } catch (e: ExecUnavailable) {
-                        if (e.reason == ExecUnavailableReason.GATE_TIMEOUT) { PollSkipLog.skipped(server.id, PollSkipLog.STATUS); null }
-                        else if (e.reason != ExecUnavailableReason.NOT_UP) throw e
-                        else {
-                            tabChannels.skipped(SKIP_SOURCE)
-                            null
+                    } else if (shared != null) {
+                        // Exec routing off (kill switch, legacy server): counted where the shells are packed.
+                        onOwnSession(shared, statCmd, leftMs)
+                    } else {
+                        // No live session: with the pool on, no fresh handshake per tick outside the pool's limits (skip it).
+                        try {
+                            SshSessionHelper.withSession(server, timeout = 10_000, allowFresh = !CommFlags.effectiveFor(server.id).pool, periodic = true) { sess ->
+                                execStat(sess, statCmd, leftMs)
+                            }
+                        } catch (e: ExecUnavailable) {
+                            if (e.reason == ExecUnavailableReason.GATE_TIMEOUT) { PollSkipLog.skipped(server.id, PollSkipLog.STATUS); null }
+                            else if (e.reason != ExecUnavailableReason.NOT_UP) throw e
+                            else {
+                                tabChannels.skipped(SKIP_SOURCE)
+                                null
+                            }
                         }
                     }
                 }
                 if (raw == null) {
-                    // No live transport and no fresh connection allowed: skip this tick.
+                    // No live transport and no fresh connection allowed, or no answer over crd: skip this tick.
                     attempt = 0
                     delay(POLL_INTERVAL_MS)
                     continue
@@ -183,17 +187,17 @@ class SessionStatusPoller(
     }
 
     /** [execStat] on the tab's own session holding one channel of its budget; null = no room (the tick is skipped). */
-    private suspend fun onOwnSession(shared: com.jcraft.jsch.Session, cmd: String): String? {
+    private suspend fun onOwnSession(shared: com.jcraft.jsch.Session, cmd: String, leftMs: Long): String? {
         val ch = tabChannels.reserve(shared) ?: run { tabChannels.skipped(SKIP_SOURCE); return null }
         return try {
-            execStat(shared, cmd)
+            execStat(shared, cmd, leftMs)
         } finally {
             withContext(kotlinx.coroutines.NonCancellable) { ch.release() }
         }
     }
 
     /** One stat+cat exec on [sess]; the channel is always disconnected. */
-    private suspend fun execStat(sess: com.jcraft.jsch.Session, cmd: String): String {
+    private suspend fun execStat(sess: com.jcraft.jsch.Session, cmd: String, leftMs: Long): String {
         val ch = sess.openChannel("exec") as com.jcraft.jsch.ChannelExec
         ch.setCommand(cmd)
         ch.inputStream = null
@@ -206,7 +210,7 @@ class SessionStatusPoller(
             withContext(Dispatchers.IO) {
                 try {
                     // C1: floor, detached open and the transport's health (ChannelOpen)
-                    com.clauderemote.connection.ChannelOpen.connect(ch, 8_000, com.clauderemote.connection.ChannelUse("status"))
+                    com.clauderemote.connection.ChannelOpen.connect(ch, minOf(8_000, leftMs), com.clauderemote.connection.ChannelUse("status"))
                 } catch (e: com.jcraft.jsch.JSchException) {
                     tabChannels.channelOpenFailed(SKIP_SOURCE, sess, ch.exitStatus, e)
                     throw e
@@ -305,6 +309,8 @@ class SessionStatusPoller(
         private const val SKIP_SOURCE = "status"
         private const val TAG = "SessionStatusPoller"
         private const val POLL_INTERVAL_MS = 5_000L
+        /** The limit of one poll over crd and of what follows it. */
+        private const val POLL_MS = 10_000L
         private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     }
 }

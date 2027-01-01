@@ -341,4 +341,23 @@ class HeavyTransfersTest {
         }
         scope.launch { }.join()
     }
+
+    /** A server that never answers holds an answer (a notification, the watch) 8 s and not longer. */
+    @Test fun aReplyGivesUpOnASilentServer() = bounded {
+        val waited = Collections.synchronizedList(ArrayList<Long>())
+        val exec = object : RemoteExec {
+            override suspend fun run(serverId: String, cmd: String, stdin: ByteArray?, totalMs: Long, kind: ExecKind, paceStdin: Pace): ExecResult {
+                waited += totalMs; throw ExecUnavailable(ExecUnavailableReason.TIMEOUT)
+            }
+        }
+        val (registry, tabs) = wire(exec); val scope = CoroutineScope(Dispatchers.Default)
+        val status = StatusService(scope, registry, tabs, { true }, {}, {})
+        val notes = NotificationService(scope = scope, registry = registry, tabManager = tabs, isBackground = { true }, updateActivity = { _, _ -> },
+            lastAssistantEntry = { null }, entriesOf = { emptyList() }, streamOrNull = { null }, onNeedsInput = { _, _, _, _, _, _ -> }, activityOf = { null }, promptTokens = status.promptTokens)
+        val control = ClaudeControlService(scope, registry, tabs, status, notes, TerminalIOService(registry)) { _, _ -> }
+        assertEquals(RefuseReason.MAYBE_SENT, control.sendCheckedReply("t1", ServerExpectation.Idle, "ahoj"))
+        assertEquals(RefuseReason.MAYBE_SENT, control.sendCheckedReply("t1", ServerExpectation.Dialog("perm", 1), "y", approve = true))
+        assertEquals(listOf(8_000L, 8_000L), waited.toList())
+        scope.launch { }.join()
+    }
 }

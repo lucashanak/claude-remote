@@ -11,6 +11,7 @@ import com.clauderemote.connection.ServerTransportPool
 import com.clauderemote.connection.SshManager
 import com.clauderemote.connection.TransportWriteGuard
 import com.clauderemote.storage.ServerStorage
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.AfterClass
@@ -159,7 +160,7 @@ class SshTransportIntegrationTest {
     }
 
     /** A key into a dead link (the socket takes nothing any more) is noticed as fast as a piece's time. */
-    @Test
+    @Test(timeout = 90_000)   // without the abort of the dead socket the next lease waits behind the blocked write for good
     fun aDeadLinkUnderTypingIsNoticedInTheTimeOfOneWrite() = runBlocking {
         val dead = java.util.concurrent.CountDownLatch(1)
         val block = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -207,6 +208,149 @@ class SshTransportIntegrationTest {
                 sibling.manager.shutdownForTest()
                 tab.manager.shutdownForTest()
             }
+        }
+    }
+
+    /** [n] tabs (two at least: one stops at its channel's window before the socket is full) on one transport, each with a paste stuck in the socket of a link that carries nothing any more. */
+    private suspend fun deadUnderPastes(link: Relay, pool: ServerTransportPool, n: Int): List<Tab> {
+        val tabs = (1..n).map { Tab(SshManager(ServerStorage(InMemoryKeyValueStore()), transportPool = pool)).also { it.open(link.port) } }
+        assertEquals(1, tabs.map { it.manager.getSession() }.distinct().size, "one shared transport")
+        tabs.forEach { it.manager.sendInput("stty raw -echo; echo RE''ADY; cat > /dev/null\n"); it.await("READY") }
+        link.freeze()
+        pasteUntilStuck(tabs)
+        return tabs
+    }
+
+    /** Random letters: a repeated one would be compressed to nothing and never fill the socket. */
+    private fun pasteUntilStuck(tabs: List<Tab>) {
+        val paste = java.util.Random(5).let { r -> CharArray(3_000_000) { 'a' + r.nextInt(26) }.concatToString() }
+        tabs.forEach { it.manager.sendInput(paste) }
+        // the same thread in the socket for a second: one that only passes through is not stuck
+        var since = 0L
+        var who: Thread? = null
+        waitUntil(15_000, "a write to stay in the socket") {
+            val now = Thread.getAllStackTraces().entries
+                .firstOrNull { (_, st) -> st.any { it.className.contains("TransportWriteGuard") && it.methodName == "write" } }?.key
+            if (now == null || now !== who) { who = now; since = System.nanoTime() }
+            now != null && System.nanoTime() - since > 1_000_000_000L
+        }
+    }
+
+    /** How long [block] took; it runs apart, so that one that never ends fails here instead of hanging. */
+    private fun timed(limitMs: Long, what: String, block: suspend () -> Unit): Long {
+        val t0 = System.nanoTime()
+        val done = java.util.concurrent.CompletableFuture<Unit>()
+        thread(isDaemon = true) { try { runBlocking { block() }; done.complete(Unit) } catch (e: Throwable) { done.completeExceptionally(e) } }
+        try { done.get(limitMs, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (_: java.util.concurrent.TimeoutException) {
+            throw AssertionError("$what: not done in ${limitMs}ms")
+        }
+        return ((System.nanoTime() - t0) / 1_000_000).also { println("$what took ${it}ms") }
+    }
+
+    /** Nobody is left to notice that the link is dead, and the closing itself waits behind the stuck write. */
+    @Test(timeout = 120_000)
+    fun allTabsClosedOnADeadLinkDoNotHoldUpTheNextLease() = runBlocking {
+        Relay(fixture.port).use { link ->
+            val pool = ServerTransportPool(ServerStorage(InMemoryKeyValueStore()))
+            val tabs = deadUnderPastes(link, pool, 3)
+            val old = tabs[0].manager.getSession()!!
+            link.thawNew()
+            val next = Tab(SshManager(ServerStorage(InMemoryKeyValueStore()), transportPool = pool))
+            // one after another, as disconnectAll does
+            timed(2_000, "closing the tabs") { tabs.forEach { it.manager.disconnect() } }
+            timed(2_000, "the next lease") { next.open(link.port) }
+            assertNotSame(old, next.manager.getSession())
+            waitUntil(10_000, "the dead transport to end") { !old.isConnected }
+            next.manager.sendInput("echo AL''IVE\n"); next.await("ALIVE")
+            next.manager.shutdownForTest()
+        }
+    }
+
+    /** The closed tab reconnects on the same manager while its old write is still stuck. */
+    @Test(timeout = 120_000)
+    fun aTabClosedOverAStuckWriteConnectsAgainAndLosesNothingOfTheNewConnection() = runBlocking {
+        Relay(fixture.port).use { link ->
+            val pool = ServerTransportPool(ServerStorage(InMemoryKeyValueStore()))
+            val tabs = deadUnderPastes(link, pool, 2)
+            val tab = tabs[0]
+            link.thawNew()
+            timed(4_000, "closing and opening the tab") { tabs.reversed().forEach { it.manager.disconnect() }; tab.open(link.port) }
+            timed(3_000, "the first input") { tab.manager.sendInput("echo AG''AIN\n"); tab.await("AGAIN") }   // before the old write ends
+            Thread.sleep(6_000)   // the old transport is cut meanwhile
+            assertEquals(0, tab.lost.get(), "the end of the old connection was taken for the new one's")
+            tab.manager.sendInput("echo ST''ILL\n"); tab.await("STILL")
+            tab.manager.shutdownForTest()
+        }
+    }
+
+    /** A transport that is only slow keeps its other tab; nobody new goes onto it until the close is out. */
+    @Test(timeout = 120_000)
+    fun closingATabOverAStalledUplinkLeavesItsLiveSiblingAlone() = runBlocking {
+        Relay(fixture.port, receiveBuffer = 262_144).use { link ->
+            val pool = ServerTransportPool(ServerStorage(InMemoryKeyValueStore()), execWired = { true })   // room for 8 tabs
+            fun tab() = Tab(SshManager(ServerStorage(InMemoryKeyValueStore()), transportPool = pool))
+            // five windows of 2 MB, compressed to ~60 %, are more than the kernel's send buffer (4 MB) takes
+            val closing = List(5) { tab() }; val sibling = tab(); val meanwhile = tab(); val later = tab()
+            closing.forEach { it.open(link.port) }; sibling.open(link.port)
+            val shared = sibling.manager.getSession()!!
+            closing.forEach { it.manager.sendInput("stty raw -echo; echo RE''ADY; cat > /dev/null\n"); it.await("READY") }
+            sibling.manager.sendInput("(for i in \$(seq 60); do sleep 0.5; echo tick; done) & echo TICK''ING\n"); sibling.await("TICKING")
+            link.upStalled = true
+            pasteUntilStuck(closing)
+            timed(2_000, "closing the tabs") { closing.forEach { it.manager.disconnect() } }
+            Thread.sleep(8_000)
+            assertEquals(0, sibling.lost.get(), "a transport the server was heard on was closed under its other tab")
+            assertTrue(shared.isConnected && pool.isUsable(shared))
+            meanwhile.open(link.port)
+            assertNotSame(shared, meanwhile.manager.getSession(), "nobody new goes behind the stuck write")
+            link.upStalled = false
+            sibling.manager.sendInput("echo STILL''HERE\n"); sibling.await("STILLHERE")
+            waitUntil(15_000, "the close to go out") { runBlocking { !pool.isClogged(shared) } }
+            later.open(link.port)
+            assertSame(shared, later.manager.getSession(), "the transport takes tabs again")
+            assertEquals(0, sibling.lost.get())
+            listOf(sibling, meanwhile, later).forEach { it.manager.shutdownForTest() }
+        }
+    }
+
+    /** The tab whose write is stuck is closed; its quiet sibling still learns that the link is dead. */
+    @Test(timeout = 120_000)
+    fun aSiblingLearnsOfTheDeadLinkThoughTheTabThatWroteIsClosed() = runBlocking {
+        Relay(fixture.port).use { link ->
+            val pool = ServerTransportPool(ServerStorage(InMemoryKeyValueStore()))
+            val quiet = Tab(SshManager(ServerStorage(InMemoryKeyValueStore()), transportPool = pool))
+            quiet.open(link.port)
+            val writing = deadUnderPastes(link, pool, 2)
+            assertSame(quiet.manager.getSession(), writing[0].manager.getSession())
+            timed(2_000, "closing the tabs") { writing.forEach { it.manager.disconnect() } }
+            waitUntil(40_000, "the sibling to be told") { quiet.lost.get() > 0 }
+            quiet.manager.shutdownForTest()
+        }
+    }
+
+    /** Runs in Android's network callback, which must go on to forget the old network's decisions. */
+    @Test(timeout = 120_000)
+    fun aNetworkLossOverStuckWritesTearsDownAtOnce() = runBlocking {
+        Relay(fixture.port).use { link ->
+            val pool = ServerTransportPool(ServerStorage(InMemoryKeyValueStore()))
+            val tabs = deadUnderPastes(link, pool, 2)
+            timed(1_000, "teardownAll") { pool.teardownAll() }
+            waitUntil(3_000, "the tabs to be told") { tabs.all { it.lost.get() > 0 } }
+            tabs.forEach { it.manager.shutdownForTest() }
+        }
+    }
+
+    /** The lease that finds a transport reported dead does not wait, under the pool's lock, behind a write stuck in it. */
+    @Test(timeout = 120_000)
+    fun pruningADeadTransportDoesNotWaitForItsStuckWrite() = runBlocking {
+        Relay(fixture.port).use { link ->
+            val pool = ServerTransportPool(ServerStorage(InMemoryKeyValueStore()))
+            val tabs = deadUnderPastes(link, pool, 2)
+            link.thawNew()
+            pool.reportDead(tabs[0].manager.getSession()!!)
+            val next = Tab(SshManager(ServerStorage(InMemoryKeyValueStore()), transportPool = pool))
+            timed(2_000, "the next lease") { next.open(link.port) }
+            (tabs + next).forEach { it.manager.shutdownForTest() }
         }
     }
 
@@ -312,17 +456,396 @@ class SshTransportIntegrationTest {
         }
     }
 
+    // ---- old input never lands after the new connection's ----
+
+    private fun target(tab: String, tmux: String = "claude-server-old") = ServerTransportPool.Target(tab, tmux)
+
+    /**
+     * Five tabs of one tmux session with a paste stuck in the socket are closed over an uplink that stands still for
+     * [stallMs]; [thenType] opens a new connection to the session and writes [NEW] through it. When the uplink moves again
+     * nothing of the old input may land behind [NEW] in [file]. [sibling]: another tab keeps the transport.
+     */
+    private suspend fun oldInputAfterNew(
+        sibling: Boolean, stallMs: Long, file: File, nextPool: (ServerTransportPool) -> ServerTransportPool = { it },
+        sink: suspend (Tab) -> Unit, thenType: suspend (Tab) -> Unit,
+    ) {
+        Relay(fixture.port, receiveBuffer = 262_144, packets = true).use { link ->
+            val pool = ServerTransportPool(ServerStorage(InMemoryKeyValueStore()), execWired = { true })
+            fun tab() = Tab(SshManager(ServerStorage(InMemoryKeyValueStore()), transportPool = pool))
+            val tabs = List(5) { tab() }
+            tabs.forEachIndexed { i, t -> t.open(link.port, target("old$i")) }
+            val live = if (sibling) tab().also {
+                it.open(link.port, target("live", "claude-server-other"))
+                it.manager.sendInput("(for i in \$(seq 120); do sleep 0.5; echo tick; done) & echo TICK''ING\n"); it.await("TICKING")
+            } else null
+            val next = Tab(SshManager(ServerStorage(InMemoryKeyValueStore()), transportPool = nextPool(pool)))
+            try {
+                tabs.forEach { sink(it) }
+                link.upStalled = true
+                pasteUntilStuck(tabs)
+                val closed = System.nanoTime()
+                fun since() = (System.nanoTime() - closed) / 1_000_000
+                thread(isDaemon = true) { Thread.sleep(stallMs); link.upStalled = false }
+                tabs.forEach { it.manager.disconnect() }
+                next.open(link.port, target("new"))
+                println("the new connection takes input ${since()}ms after the close (sibling=$sibling, uplink stands ${stallMs}ms)")
+                thenType(next)
+                waitUntil(20_000, "the new connection's input") { NEW in file.readText() }
+                Thread.sleep(maxOf(0L, stallMs - since()) + 6_000)
+                val text = file.readText()
+                assertEquals(0, text.length - text.indexOf(NEW) - NEW.length, "characters of old input after the new connection's")
+            } finally {
+                link.close()   // a shutdown never waits for a stuck write
+                (tabs + listOfNotNull(live) + next).forEach { it.manager.shutdownForTest() }
+            }
+        }
+    }
+
+    private fun oldInputInAShell(sibling: Boolean, stallMs: Long) = runBlocking {
+        val file = File(fixture.home, "old-input-$sibling.got")
+        oldInputAfterNew(sibling, stallMs, file,
+            sink = { it.manager.sendInput("stty raw -echo; echo RE''ADY; cat >> '${file.path}'\n"); it.await("READY") },
+            thenType = { it.manager.sendInput("printf %s '$NEW' >> '${file.path}'\n") })
+    }
+
+    @Test(timeout = 120_000)
+    fun oldInputNeverLandsBehindTheNewConnectionsWithALiveSibling() = oldInputInAShell(sibling = true, stallMs = 12_000)
+
+    @Test(timeout = 120_000)
+    fun oldInputNeverLandsBehindTheNewConnections() = oldInputInAShell(sibling = false, stallMs = 3_500)
+
+    /** The same into one pane of a real tmux session, which every connection is attached to. */
+    @Test(timeout = 120_000)
+    fun oldInputNeverLandsInThePaneBehindTheNewConnections() = runBlocking {
+        fixture.startTmuxServer()
+        val file = File(fixture.home, "old-pane.got")
+        val script = File(fixture.home, "old-pane.sh").apply { writeText("stty raw -echo; echo READY; exec cat > '${file.path}'\n") }
+        val attach = "unset TMUX TMUX_PANE; exec tmux -S '${fixture.tmuxSocket.path}' attach -t old-pane\n"
+        fixture.tmux("new-session", "-d", "-s", "old-pane", "sh '${script.path}'")
+        try {
+            oldInputAfterNew(true, 12_000, file,
+                sink = { it.manager.sendInput(attach); it.await("READY") },
+                thenType = { it.manager.sendInput(attach); it.await("READY"); it.manager.sendInput(NEW) })
+        } finally {
+            fixture.tmux("kill-session", "-t", "=old-pane")
+        }
+    }
+
+    /** The machine is saved twice, and the new connection goes over the other entry: only the host key says that it is the same one. */
+    @Test(timeout = 120_000)
+    fun oldInputNeverLandsBehindTheNewConnectionsOfAnotherEntry() = runBlocking {
+        val file = File(fixture.home, "old-input-entry.got")
+        oldInputAfterNew(true, 12_000, file,
+            nextPool = { ServerTransportPool(ServerStorage(InMemoryKeyValueStore()), execWired = { true }, serverId = "another entry") },
+            sink = { it.manager.sendInput("stty raw -echo; echo RE''ADY; cat >> '${file.path}'\n"); it.await("READY") },
+            thenType = { it.manager.sendInput("printf %s '$NEW' >> '${file.path}'\n") })
+    }
+
+    /** What a closed connection still reads is neither shown nor answered; its siblings go on reading. */
+    @Test(timeout = 120_000)
+    fun aClosedConnectionShowsNothingMore() = runBlocking {
+        Relay(fixture.port, receiveBuffer = 262_144).use { link ->
+            val pool = ServerTransportPool(ServerStorage(InMemoryKeyValueStore()), execWired = { true })
+            fun tab() = Tab(SshManager(ServerStorage(InMemoryKeyValueStore()), transportPool = pool))
+            val live = tab(); val tabs = List(5) { tab() }
+            val go = File(fixture.home, "stale.go")
+            try {
+                live.open(link.port); tabs.forEach { it.open(link.port) }
+                tabs.forEach {
+                    it.manager.sendInput("stty raw -echo; (while [ ! -e '${go.path}' ]; do sleep 0.1; done; head -c 6000000 /dev/zero | tr '\\0' o; echo OLD''OUT) & echo RE''ADY; cat > /dev/null\n")
+                    it.await("READY")
+                }
+                link.upStalled = true
+                pasteUntilStuck(tabs)
+                tabs.forEach { it.manager.disconnect() }
+                val had = tabs.map { it.shown() }
+                live.manager.sendInput("")
+                go.createNewFile()
+                Thread.sleep(4_000)
+                assertEquals(had, tabs.map { it.shown() }, "characters shown after the close")
+                link.upStalled = false
+                live.manager.sendInput("echo STILL''READ\n"); live.await("STILLREAD")
+            } finally {
+                link.close()   // a shutdown never waits for a stuck write
+                (tabs + live).forEach { it.manager.shutdownForTest() }
+            }
+        }
+    }
+
+    /** The last holder of a transport that only looks alive lets go: the pool's lock is not held while its end waits for a stuck upload. */
+    @Test(timeout = 120_000)
+    fun lettingGoOfAnExecTransportWithAStuckUploadDoesNotHoldUpTheNextLease() = runBlocking {
+        Relay(fixture.port).use { link ->
+            val pool = ServerTransportPool(ServerStorage(InMemoryKeyValueStore()), execWired = { true })
+            val holder = Any()
+            val exec = pool.leaseExec(fixture.server.copy(port = link.port), 15_000, holder)
+            val random = java.util.Random(3)
+            repeat(3) {
+                thread(isDaemon = true) {
+                    runCatching {
+                        val ch = exec.openChannel("exec") as com.jcraft.jsch.ChannelExec
+                        ch.setCommand("cat > /dev/null")
+                        val out = ch.outputStream
+                        ch.connect(5_000)
+                        val piece = ByteArray(32_768)
+                        while (true) { random.nextBytes(piece); out.write(piece); out.flush() }
+                    }
+                }
+            }
+            Thread.sleep(1_500)
+            link.freeze(); Thread.sleep(3_000); link.thawNew()
+            assertTrue(pool.isUsable(exec), "nobody has noticed yet")
+            timed(1_000, "letting go") { pool.release(holder) }
+            val next = Tab(SshManager(ServerStorage(InMemoryKeyValueStore()), transportPool = pool))
+            timed(2_000, "the next lease") { next.open(link.port) }
+            waitUntil(3_000, "the old transport to end") { !exec.isConnected }
+            next.manager.shutdownForTest()
+        }
+    }
+
+    /** The last tab is closed right after a paste: it still arrives, though closing the transport drops what was not sent. */
+    @Test(timeout = 120_000)
+    fun theLastInputOfTheLastTabStillArrives() = runBlocking {
+        Relay(fixture.port, bytesPerSecond = 15_000, latencyMs = 300, packets = true).use { link ->
+            val pool = ServerTransportPool(ServerStorage(InMemoryKeyValueStore()))
+            val tab = Tab(SshManager(ServerStorage(InMemoryKeyValueStore()), transportPool = pool))
+            val file = File(fixture.home, "last.got")
+            tab.open(link.port, target("last"))
+            tab.manager.sendInput("stty raw -echo; echo RE''ADY; cat > '${file.path}'\n"); tab.await("READY")
+            val paste = java.util.Random(8).let { r -> CharArray(200_000) { 'a' + r.nextInt(26) }.concatToString() }
+            tab.manager.sendInput(paste)
+            Thread.sleep(500)   // written; the link takes some 8 s to carry it
+            assertTrue(file.length() < paste.length, "the link is too fast for this test")
+            val session = tab.manager.getSession()!!
+            timed(1_500, "closing the tab") { tab.manager.disconnect() }
+            waitUntil(35_000, "the transport to end") { !session.isConnected }
+            println("of ${paste.length} characters ${file.length()} landed")
+            // the kernel drops what the program has not read yet when the terminal closes (4 KB at most)
+            assertTrue(paste.length - file.length() <= 8_192, "${file.length()} of ${paste.length} characters landed")
+            assertEquals(0, pool.liveCount())
+        }
+    }
+
+    /** The tab is closed while its new connection still waits for the old shell: nothing of it stays, and it never takes input. */
+    @Test(timeout = 60_000)
+    fun aTabClosedWhileItWaitsForTheOldShellLeavesNothing() = runBlocking {
+        val pool = ServerTransportPool(ServerStorage(InMemoryKeyValueStore()), execWired = { true })
+        val live = Tab(SshManager(ServerStorage(InMemoryKeyValueStore()), transportPool = pool)).also { it.open() }
+        val other = ServerTransportPool(ServerStorage(InMemoryKeyValueStore()))   // holds the transport of the "old" shell
+        val old = Tab(SshManager(ServerStorage(InMemoryKeyValueStore()), transportPool = other)).also { it.open() }
+        pool.closing(target("tab"), old.manager.getSession()!!) { false }
+        val next = Tab(SshManager(ServerStorage(InMemoryKeyValueStore()), transportPool = pool))
+        val opened = java.util.concurrent.CompletableFuture<Result<Unit>>()
+        thread(isDaemon = true) { opened.complete(runCatching { runBlocking { next.open(into = target("tab")) } }) }
+        Thread.sleep(1_500)
+        assertFalse(next.manager.isConnected || opened.isDone, "it takes input before the old shell ended")
+        timed(1_500, "closing the waiting tab") { next.manager.disconnect() }
+        assertTrue(opened.get(10, java.util.concurrent.TimeUnit.SECONDS).isFailure, "a closed tab connected after all")
+        assertFalse(next.manager.isConnected)
+        waitUntil(5_000, "the channel nobody uses to close") { channelsOf(live.manager.getSession()!!) == 1 }
+        live.manager.disconnect()
+        waitUntil(5_000, "the last transport to end") { pool.liveCount() == 0 }
+        old.manager.shutdownForTest()
+    }
+
+    private fun channelsOf(session: com.jcraft.jsch.Session): Int {
+        val field = com.jcraft.jsch.Channel::class.java.getDeclaredField("pool").also { it.isAccessible = true }
+        return synchronized(field.get(null)) { (field.get(null) as Iterable<*>).count { (it as com.jcraft.jsch.Channel).session === session } }
+    }
+
+    /** The caller itself is cancelled in that wait, while somebody else holds the pool: the lease and the channel still go back. */
+    @Test(timeout = 60_000)
+    fun aConnectCancelledWhileItWaitsForTheOldShellLeavesNothing() = runBlocking {
+        val pool = ServerTransportPool(ServerStorage(InMemoryKeyValueStore()), execWired = { true })
+        val live = Tab(SshManager(ServerStorage(InMemoryKeyValueStore()), transportPool = pool)).also { it.open() }
+        val other = ServerTransportPool(ServerStorage(InMemoryKeyValueStore()))
+        val old = Tab(SshManager(ServerStorage(InMemoryKeyValueStore()), transportPool = other)).also { it.open() }
+        pool.closing(target("tab"), old.manager.getSession()!!) { false }
+        val next = Tab(SshManager(ServerStorage(InMemoryKeyValueStore()), transportPool = pool))
+        val connect = launch(kotlinx.coroutines.Dispatchers.IO) { next.open(into = target("tab")) }
+        val shared = live.manager.getSession()!!
+        waitUntil(5_000, "its channel") { channelsOf(shared) == 2 }
+        val lock = ServerTransportPool::class.java.declaredFields.single { it.type == kotlinx.coroutines.sync.Mutex::class.java }
+            .also { it.isAccessible = true }.get(pool) as kotlinx.coroutines.sync.Mutex
+        lock.lock()
+        connect.cancel()
+        kotlinx.coroutines.delay(500)
+        lock.unlock()
+        kotlinx.coroutines.withTimeout(5_000) { connect.join() }
+        assertFalse(next.manager.isConnected)
+        waitUntil(5_000, "the channel nobody uses to close") { channelsOf(shared) == 1 }
+        live.manager.disconnect()
+        waitUntil(5_000, "the last transport to end") { pool.liveCount() == 0 }
+        old.manager.shutdownForTest()
+    }
+
+    /** Tabs closed while their transport still shakes hands: there was no lease to give back yet, and none may stay. */
+    @Test(timeout = 60_000)
+    fun tabsClosedDuringTheHandshakeLeaveNoTransport() = runBlocking {
+        Relay(fixture.port, bytesPerSecond = 10_000_000, latencyMs = 300).use { link ->
+            val pool = ServerTransportPool(ServerStorage(InMemoryKeyValueStore()), execWired = { true })
+            val tabs = List(3) { Tab(SshManager(ServerStorage(InMemoryKeyValueStore()), transportPool = pool)) }
+            val opened = tabs.map { t ->
+                java.util.concurrent.CompletableFuture<Result<Unit>>().also { f ->
+                    thread(isDaemon = true) { f.complete(runCatching { runBlocking { t.open(link.port, target("tab")) } }) }
+                }
+            }
+            Thread.sleep(700)
+            assertTrue(opened.none { it.isDone } && pool.liveCount() == 0, "the handshake is too fast for this test")
+            tabs.forEach { it.manager.disconnect() }
+            opened.forEach { assertTrue(it.get(20, java.util.concurrent.TimeUnit.SECONDS).isFailure, "a closed tab connected after all") }
+            waitUntil(5_000, "the transports to end: ${pool.liveCount()}") { pool.liveCount() == 0 }
+            tabs.forEach { assertFalse(it.manager.isConnected); assertEquals(null, it.manager.getSession()) }
+            // the same tab opens again as ever
+            tabs[0].open(link.port, target("tab"))
+            tabs[0].manager.sendInput("echo AG''AIN\n"); tabs[0].await("AGAIN")
+            assertEquals(1, pool.liveCount())
+            tabs[0].manager.shutdownForTest()
+        }
+    }
+
+    /** The orchestrator was replaced: its shell still lets the last paste land, and the new one's shell of that session waits for it. */
+    @Test(timeout = 60_000)
+    fun aShellThatIsAboutToCloseHoldsUpTheNextOneOfItsSession() = runBlocking {
+        fun pool() = ServerTransportPool(ServerStorage(InMemoryKeyValueStore()), serverId = "announced")
+        val replaced = Tab(SshManager(ServerStorage(InMemoryKeyValueStore()), transportPool = pool())).also { it.open(into = target("tab")) }
+        val next = Tab(SshManager(ServerStorage(InMemoryKeyValueStore()), transportPool = pool()))
+        val opened = java.util.concurrent.CompletableFuture<Unit>()
+        replaced.manager.announceEnd()
+        thread(isDaemon = true) { runCatching { runBlocking { next.open(into = target("tab")) } }.fold({ opened.complete(Unit) }, opened::completeExceptionally) }
+        Thread.sleep(1_500)
+        assertFalse(opened.isDone, "it takes input beside the shell of the replaced orchestrator")
+        replaced.manager.sendInput("echo LA''ST\n"); replaced.await("LAST")   // what it took still goes in
+        replaced.manager.disconnect()
+        opened.get(2, java.util.concurrent.TimeUnit.SECONDS)
+        next.manager.sendInput("echo NE''XT\n"); next.await("NEXT")
+        next.manager.shutdownForTest()
+    }
+
+    /** Only sshd's own CLOSE says that the old input is over; a session that ends says nothing about what waits in its socket. */
+    @Test(timeout = 60_000)
+    fun aShellIsClosedBySshdOnlyWhenSshdSaysSo() {
+        fun shell(s: com.jcraft.jsch.Session) = (com.jcraft.jsch.WatchedShell.open(s) as com.jcraft.jsch.WatchedShell).also { it.connect(10_000) }
+        val session = fixture.openRawSession()
+        val asked = shell(session)
+        asked.sendClose()
+        waitUntil(5_000, "sshd to answer") { asked.closedBySshd }
+        assertFalse(asked.isConnected)
+        val left = shell(session)
+        assertFalse(left.closedBySshd)
+        session.disconnect()
+        assertFalse(left.isConnected)
+        assertFalse(left.closedBySshd, "the end of the session was taken for sshd's answer")
+    }
+
+    /** JSch closes a channel whose output nobody takes from the same place as on sshd's CLOSE; sshd may still have input to pass on. */
+    @Test(timeout = 60_000)
+    fun aShellWhoseOutputNobodyTakesIsNotClosedBySshd() {
+        val session = fixture.openRawSession()
+        val shell = com.jcraft.jsch.WatchedShell.open(session) as com.jcraft.jsch.WatchedShell
+        shell.setOutputStream(object : java.io.OutputStream() {
+            override fun write(b: Int) = throw java.io.IOException("nobody reads")
+            override fun write(b: ByteArray, off: Int, len: Int) = throw java.io.IOException("nobody reads")
+        })
+        shell.connect(10_000)
+        waitUntil(5_000, "JSch to give the channel up") { !shell.isConnected }
+        assertTrue(session.isConnected)
+        assertFalse(shell.closedBySshd)
+        session.disconnect()
+    }
+
+    /** The ordinary way back: how long the new connection takes, with the old shell's end confirmed by sshd meanwhile. */
+    @Test(timeout = 120_000)
+    fun anOrdinaryReconnectIsNotHeldUp() = runBlocking {
+        for ((name, latency) in listOf("loopback" to 0L, "150 ms away" to 150L)) {
+            Relay(fixture.port, bytesPerSecond = if (latency > 0) 10_000_000 else 0, latencyMs = latency).use { link ->
+                val pool = ServerTransportPool(ServerStorage(InMemoryKeyValueStore()), execWired = { true })
+                fun tab() = Tab(SshManager(ServerStorage(InMemoryKeyValueStore()), transportPool = pool))
+                val live = tab().also { it.open(link.port) }
+                val took = List(11) { i ->
+                    val old = tab().also { it.open(link.port, target("tab")); it.manager.sendInput("echo RE''ADY$i\n"); it.await("READY$i") }
+                    val next = tab()
+                    val t0 = System.nanoTime()
+                    old.manager.disconnect(); next.open(link.port, target("tab"))
+                    ((System.nanoTime() - t0) / 1_000_000).also { assertSame(live.manager.getSession(), next.manager.getSession()); next.manager.disconnect() }
+                }.sorted()
+                println("a reconnect took ${took[5]}ms (median of 11, longest ${took.last()}ms), $name")
+                assertTrue(took[5] < 1_500, "$name: $took")
+                live.manager.shutdownForTest()
+            }
+        }
+    }
+
+    /** The server is heard, so its silence never condemns the link, but the closed tab's write never ends. */
+    @Test(timeout = 120_000)
+    fun aClosedTabsWriteThatNeverEndsGivesTheTransportUp() = runBlocking {
+        Relay(fixture.port, receiveBuffer = 262_144).use { link ->
+            val pool = ServerTransportPool(ServerStorage(InMemoryKeyValueStore()), execWired = { true })
+            fun tab() = Tab(SshManager(ServerStorage(InMemoryKeyValueStore()), transportPool = pool, pieceCapMs = 12_000))
+            val live = tab(); val tabs = List(5) { tab() }
+            try {
+                live.open(link.port); tabs.forEach { it.open(link.port) }
+                live.manager.sendInput("(for i in \$(seq 200); do sleep 0.5; echo tick; done) & echo TICK''ING\n"); live.await("TICKING")
+                tabs.forEach { it.manager.sendInput("stty raw -echo; echo RE''ADY; cat > /dev/null\n"); it.await("READY") }
+                link.upStalled = true
+                pasteUntilStuck(tabs)
+                tabs.forEach { it.manager.disconnect() }
+                waitUntil(40_000, "the live tab to be told") { live.lost.get() > 0 }
+            } finally {
+                link.close()   // a shutdown never waits for a stuck write
+                (tabs + live).forEach { it.manager.shutdownForTest() }
+            }
+        }
+    }
+
+    /** Without a pool the transport is the tab's own: its socket is closed when the close waits behind a stuck write. */
+    @Test(timeout = 60_000)
+    fun aTransportOfItsOwnEndsThoughItsWriteIsStuck() = runBlocking {
+        val released = java.util.concurrent.CountDownLatch(1)
+        val block = java.util.concurrent.atomic.AtomicBoolean(false)
+        TransportWriteGuard.outputForTest = { raw ->
+            object : java.io.FilterOutputStream(raw) {
+                override fun write(b: ByteArray, off: Int, len: Int) { if (block.get()) released.await(); out.write(b, off, len) }
+                override fun close() { released.countDown(); super.close() }
+            }
+        }
+        try {
+            val tab = Tab(newManager())
+            tab.open()
+            tab.manager.sendInput("echo RE''ADY\n"); tab.await("READY")
+            val session = tab.manager.getSession()!!
+            block.set(true)
+            tab.manager.sendInput("x")
+            Thread.sleep(300)
+            timed(2_000, "closing the tab") { tab.manager.disconnect() }
+            waitUntil(3_000, "the transport to end") { !session.isConnected }
+        } finally {
+            TransportWriteGuard.outputForTest = null
+            released.countDown()
+        }
+    }
+
     private inner class Tab(val manager: SshManager) {
         private val output = StringBuffer()
         val lost = AtomicInteger()
-        suspend fun open(port: Int = fixture.port) {
-            manager.connect(fixture.server.copy(port = port), onOutput = { output.append(it) }, onConnectionLost = { lost.incrementAndGet() })
+        fun shown() = output.length
+        suspend fun open(port: Int = fixture.port, into: ServerTransportPool.Target? = null) {
+            manager.connect(
+                fixture.server.copy(port = port), onOutput = { output.append(it) }, onConnectionLost = { lost.incrementAndGet() },
+                into = into,
+            )
         }
         fun await(what: String) = waitUntil(15_000, "$what: ${output.takeLast(300)}") { what in output }
     }
 
     /** Loopback relay to the fixture's sshd: client to server at [bytesPerSecond] and [latencyMs] late; [freeze] stops it carrying anything. */
-    private class Relay(private val target: Int, private val bytesPerSecond: Int = 0, private val latencyMs: Long = 0) : AutoCloseable {
+    private class Relay(
+        private val target: Int, private val bytesPerSecond: Int = 0, private val latencyMs: Long = 0,
+        /** Below loopback's segment (64 KB) a link that stood still goes on only in TCP's window probes, at ~100 KB/s. */
+        private val receiveBuffer: Int = 16_384,
+        /** As routers do and a relay does not: what waits here was not taken off the client's hands, so it is gone when the client resets the connection. */
+        private val packets: Boolean = false,
+    ) : AutoCloseable {
         private val listener = ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"))
         private val sockets = java.util.concurrent.CopyOnWriteArrayList<Socket>()
         private val generation = AtomicInteger()
@@ -333,7 +856,7 @@ class SshTransportIntegrationTest {
             thread(isDaemon = true) {
                 runCatching {
                     while (true) {
-                        val client = listener.accept().apply { receiveBufferSize = 16_384 }
+                        val client = listener.accept().apply { receiveBufferSize = receiveBuffer }
                         val server = Socket("127.0.0.1", target)
                         sockets += client; sockets += server
                         val mine = generation.incrementAndGet()
@@ -346,13 +869,14 @@ class SshTransportIntegrationTest {
 
         private fun pipe(from: Socket, to: Socket, mine: Int, rate: Int, up: Boolean = false) = thread(isDaemon = true) {
             val late = if (latencyMs > 0) java.util.concurrent.LinkedBlockingQueue<Pair<Long, ByteArray>>() else null
-            if (rate > 0 && late != null) deliverLate(late, to, rate)
+            if (rate > 0 && late != null) deliverLate(late, from, to, rate)
             runCatching {
                 val buffer = ByteArray(4096)
                 while (true) {
                     val n = from.getInputStream().read(buffer)
                     if (n < 0) break
-                    while (mine <= frozenBelow || (up && upStalled)) Thread.sleep(50)
+                    while (mine <= frozenBelow || (up && upStalled && mine <= stalledTo)) Thread.sleep(50)
+                    if (up && packets && wasReset(from)) break
                     if (rate > 0 && late != null) { late.put(System.nanoTime() to buffer.copyOf(n)); continue }
                     to.getOutputStream().write(buffer, 0, n)
                     if (rate > 0) Thread.sleep(n * 1000L / rate)
@@ -361,14 +885,26 @@ class SshTransportIntegrationTest {
             runCatching { if (rate > 0 && late != null) late.put(0L to ByteArray(0)) else to.close() }
         }
 
+        /** The kernel forgets a connection the peer reset, and keeps one the peer closed (CLOSE_WAIT) until we close it. */
+        private fun wasReset(client: Socket): Boolean {
+            val ends = "%04X".format(client.localPort) to "%04X".format(client.port)
+            return listOf("/proc/net/tcp", "/proc/net/tcp6").none { file ->
+                File(file).takeIf { it.exists() }?.readLines().orEmpty().any { line ->
+                    val f = line.trim().split(Regex("\\s+"))
+                    f.size > 3 && f[1].endsWith(":" + ends.first) && f[2].endsWith(":" + ends.second) && f[3] != "07"
+                }
+            }
+        }
+
         /** Takes all the client writes at once, as a deep buffer on the way does: what is written has not arrived for long. */
-        private fun deliverLate(late: java.util.concurrent.BlockingQueue<Pair<Long, ByteArray>>, to: Socket, rate: Int) = thread(isDaemon = true) {
+        private fun deliverLate(late: java.util.concurrent.BlockingQueue<Pair<Long, ByteArray>>, from: Socket, to: Socket, rate: Int) = thread(isDaemon = true) {
             runCatching {
                 while (true) {
                     val (at, data) = late.take()
                     if (data.isEmpty()) break
                     val wait = latencyMs - (System.nanoTime() - at) / 1_000_000
                     if (wait > 0) Thread.sleep(wait)
+                    if (packets && wasReset(from)) break
                     to.getOutputStream().write(data)
                     Thread.sleep(data.size * 1000L / rate)
                 }
@@ -376,8 +912,10 @@ class SshTransportIntegrationTest {
             runCatching { to.close() }
         }
 
-        /** Client to server stands still; the way back goes on. */
+        @Volatile private var stalledTo = 0
+        /** Client to server stands still on the connections made so far; the way back goes on. */
         @Volatile var upStalled = false
+            set(value) { stalledTo = generation.get(); field = value }
         /** Connections made so far carry nothing any more, without being closed: a dead TCP path. */
         fun freeze() { frozenBelow = Int.MAX_VALUE }
         /** Connections made from now on work again. */
@@ -533,6 +1071,7 @@ class SshTransportIntegrationTest {
     private fun newManager() = SshManager(ServerStorage(InMemoryKeyValueStore()))
 
     companion object {
+        private const val NEW = "<NEW>"
         private lateinit var fixture: SshdFixture
 
         @BeforeClass

@@ -35,9 +35,9 @@ class SelfHealPruneTest {
     private val tabs = TabManager()
     private val storage = ServerStorage(FakeKeyValueStore())
     private val server = SshServer(id = "srv-1", name = "server", host = "127.0.0.1", port = 1, username = "u", password = "p")
-    private val name = "claude-server-kontexta-deploy-yolo--PR-reviews"
+    private val name = "claude-server-korvetta-deploy-yolo--PR-reviews"
     private val other = "claude-server-rag-yolo--reviews"
-    private fun entry(n: String) = """{"id":"$n","serverId":"srv-1","folder":"/home/lucas/x","mode":"YOLO","model":"DEFAULT","tmuxSessionName":"$n"}"""
+    private fun entry(n: String) = """{"id":"$n","serverId":"srv-1","folder":"/home/user/x","mode":"YOLO","model":"DEFAULT","tmuxSessionName":"$n"}"""
     private var answer: String? = null
     private val reads = CopyOnWriteArrayList<ExecKind>()
     private val forgot = CopyOnWriteArrayList<String>()
@@ -62,7 +62,7 @@ class SelfHealPruneTest {
     @AfterTest fun tearDown() { o.shutdownForTest(); CommFlags.resetForTest() }
 
     private fun tab(id: String, n: String = name, status: SessionStatus = SessionStatus.DISCONNECTED) =
-        ClaudeSession(id = id, server = server, folder = "/home/lucas/x", mode = ClaudeMode.YOLO, model = ClaudeModel.DEFAULT,
+        ClaudeSession(id = id, server = server, folder = "/home/user/x", mode = ClaudeMode.YOLO, model = ClaudeModel.DEFAULT,
             tmuxSessionName = n, connectionType = ConnectionType.SSH, status = status).also { tabs.addTab(it) }
 
     private fun prune(vararg t: ClaudeSession): Int = runBlocking { withTimeout(30_000) { o.pruneStaleTabs(server, t.toList()) } }

@@ -79,16 +79,21 @@ when editing the `integrationTest` task in `shared/build.gradle.kts`.
 `CRD_OLD_BIN` (optional, local only) names an older crd: with a 0.2.x `InputCrdIntegrationTest`
 also checks the client against a real daemon without `in.once` (without it only against the
 current one behind a filter that hides the feature), with 0.3.0 `TermCrdIntegrationTest`
-checks it against one without `term.pty`. Name one test class per run: the two want different versions.
+checks it against one without `term.pty`, with 0.4.0 against one without `term.see`, and `CmdCrdIntegrationTest` against one without
+`rpc.cmd`. Name one test
+class per run: they want different versions.
 
 Terminals over crd (`TermCrdIntegrationTest`, `crd/internal/term`, `TestTerm*` in `crd/internal/itest`)
 need tmux 3.5a exactly; CI builds it (`scripts/ci/install-tmux.sh`).
+
+`TestCmdHistoryListsUnderMemoryPressure` (`crd/internal/itest`) needs a user systemd that gives it a scope with 256 MB; without one
+it is skipped with a message.
 
 Two Gradle properties select the classes (B2 C0i-5; a class filter, so an excluded
 class never shows up as `skipped`). `TxBurstMeasureTest` (P5, ~20 min) runs only
 with `-PcrBurst=true`, e.g. `-PcrBurst=true --tests '*TxBurstMeasureTest'`.
 `-PcrItHeavy` splits the heavy crd classes (`crdHeavy` in the task:
-`CrdEvIntegrationTest`, `InputCrdIntegrationTest`, `StartCrdIntegrationTest`, `TermCrdIntegrationTest`, `TxCrdIntegrationTest`,
+`CmdCrdIntegrationTest`, `CrdEvIntegrationTest`, `InputCrdIntegrationTest`, `StartCrdIntegrationTest`, `TermCrdIntegrationTest`, `TxCrdIntegrationTest`,
 `TxHandoverIntegrationTest`)
 from the rest: without it or with `true` everything but P5 runs (local runs,
 `full-run.sh`), `false` leaves the heavy classes out (CI job `integration`), `only` runs
@@ -96,7 +101,7 @@ just them (CI job `integration-crd`, beside `integration`, so neither pushes the
 run past the release gate's 55 min). Any other value fails the build; `only`
 fails with "No tests found" when none of those classes exists. The filter, the
 two CI calls (exactly `./gradlew :shared:integrationTest -PcrItHeavy=false` /
-`=only`) and "each pattern names one `<Name>.kt`" are checked by
+`=only`, each with its `-PtestShard`) and "each pattern names one `<Name>.kt`" are checked by
 `scripts/ci/test-tests-gate.sh`.
 
 ## Source-set layout
@@ -152,6 +157,20 @@ when that socket lives in `/tmp/tmux-<uid>/` or when `-L default` is used;
 otherwise it execs the next real `tmux`. It stops a child that clears or
 rewrites its environment (`ProcessBuilder.environment().clear()`,
 `unset TMUX_TMPDIR`, `TMUX_TMPDIR=/tmp`, `-S /tmp/tmux-<uid>/default`).
+
+A missing `TMUX_TMPDIR` is the live socket: when tmux (3.5a) cannot resolve that path (not created yet, a dangling link, a
+relative path that is not there, a parent without search permission) it silently takes `/tmp`. So the shim also exits 97 when
+the socket would come from `TMUX_TMPDIR` (no `-S` and no usable `$TMUX`, or `-L`) and that is not an absolute path of an
+existing directory with search permission. It is stricter than tmux for a file, for a directory without that permission (tmux
+fails on its own there) and for a relative path that exists. It then hands tmux the resolved socket as `-S`, so tmux does not
+resolve `TMUX_TMPDIR` a second time and a directory removed in between is an error, never `/tmp`. tmux checks `tmux-<uid>`
+only without `-S`, so the shim does it for it: created with mode 700, refused in tmux's words (exit 1) when it is a link,
+somebody else's or open to others (the one difference left: with `-S` tmux makes the socket file 600, not 660). A hard link
+to a live socket, an empty `-S`/`-L` and a `PATH` without the coreutils the shim needs exit 97; another copy of the shim on
+`PATH` is skipped. A wrapper that adds `-L` must run before the shim: behind it the shim's `-S` wins. A script of your own
+creates the directory first, checks it, gives every tmux call an explicit `-S <own path>`, and never runs `kill-session` in a
+loop over `list-sessions`; it cleans up with `kill-server` on its own `-S`.
+
 `TmuxShimTest` runs it against a fake tmux that prints `REACHED`, so the test
 cannot touch the live server even when the shim is broken. The shim knows the
 global flags that take a value (`-S`, `-L`, `-f`, `-T`, `-c`) so a `-S` after them is still seen. The
@@ -160,7 +179,7 @@ test model "a link to the live directory" with a fake directory inside its own t
 
 *Limit, stated plainly:* the shim is a PATH entry. A child that calls the real
 binary by absolute path (`/usr/local/bin/tmux`) or rebuilds `PATH` without it
-(`env -i PATH=/usr/bin tmux ...`) AND has no private `TMUX_TMPDIR` still reaches
+(`env -i PATH=/usr/bin tmux ...`) AND has no private `TMUX_TMPDIR` that exists still reaches
 the live server. Closing that needs another UID or a mount namespace; nothing
 short of that can. Test code must start `tmux` by name and keep the environment
 it was given (or the one `LiveFileCanary.GuardEnv` provides).
@@ -255,7 +274,7 @@ Tests live in their own workflow, `.github/workflows/tests.yml`, split into jobs
 |---|---|
 | `unit` 1..4 | `:shared:desktopTest -PtestShard=<i>/4` |
 | `integration` 1..5 | `:shared:integrationTest -PcrItHeavy=false -PtestShard=<i>/5` |
-| `integration-crd` | the heavy crd classes, `-PcrItHeavy=only` |
+| `integration-crd` 1..2 | the heavy crd classes, `:shared:integrationTest -PcrItHeavy=only -PtestShard=<i>/2` |
 | `compile` | the release-variant compiles and the Jarvis CLI tests |
 | `crd` | Go checks, `go test` with `CGO_ENABLED=0` |
 | `crd-race`, `crd-install` 1..3 | `go test -race`; the installer tests both ways (`scripts/ci/crd-go-test.sh`) |
@@ -366,8 +385,8 @@ Targets were chosen by *churn × fragility*, not coverage percentage.
   inside functions that need a live SSH session.
 
   tmux resolves `-t name` as exact → **prefix** → fnmatch. Measured on tmux
-  3.5a: `kill-session -t 'proj--cashy'` kills the session named
-  `proj--cashy-2`. In this app that means the user's *wrong* Claude session gets
+  3.5a: `kill-session -t 'proj--kasa'` kills the session named
+  `proj--kasa-2`. In this app that means the user's *wrong* Claude session gets
   killed, renamed, scrolled, or reported on. The correct forms — all verified
   against real tmux, not inferred:
 
@@ -414,7 +433,7 @@ Targets were chosen by *churn × fragility*, not coverage percentage.
   private tmux server whose pane imitates Claude's dialogs. It proves the script against that stand-in only. The check
   against Claude itself is `tools/dialog-rig/check.py` (real Claude Code, fake API, own tmux socket, about an hour): a
   manual step, part of no test task, to be run after any change of `DialogScript` or `ReplyGuard.serverCommand` and for
-  every new Claude Code version. `ReplyServerCommandTest` keeps the rig's `reply-perm.sh` / `reply-ask.sh` equal to what
+  every new Claude Code version. `ReplyServerCommandTest` keeps the rig's `reply-*.sh` equal to what
   the app sends (`UPDATE_GOLDEN=1` writes them anew).
 
 ## The integration lane
@@ -441,8 +460,8 @@ construction.
   suite guards this, and a field rename would silently break session restore for
   every user.
 - **tmux exact-match, end to end.** The real `TmuxProbes.probeTmuxSession` over
-  a real SSH connection must answer `false` for `proj--cashy` while only
-  `proj--cashy-2` exists.
+  a real SSH connection must answer `false` for `proj--kasa` while only
+  `proj--kasa-2` exists.
 - **drift self-heal**: kill one restored session, run the real `drift.sh`,
   assert only that one is relaunched and the healthy sibling is untouched.
 - **session prefixes** (D6-S, marker v19, `DriftPrefixesIntegrationTest`): the drift of v19 against the drift of

@@ -470,8 +470,9 @@ def cmd_reopen(env, a, out, err, ops=None):
     rec = hits[-1]
     name = rec["tmuxName"]
     new = a.name
-    if new and not (new.startswith(J.SERVER_PREFIX) and JO.sanitize(new) == new and " " not in new and "/" not in new):
-        raise JO.Refused("--name je celé claude-server-… jméno bez mezer, tečky, dvojtečky a lomítka")
+    if new and not (new.startswith(J.SERVER_PREFIX) and JO.new_name(new) == new and " " not in new and "/" not in new):
+        raise JO.Refused("--name je celé claude-server-… jméno bez mezer, tečky, dvojtečky a lomítka a bez # "
+                         "před znaky, které si tmux vykládá: ( # , { } D F H I P S T W h")
     acct = rec.get("account")
     u = JO.usage_of(env, acct, now)
     short = J.short_name(new or name)
@@ -684,7 +685,7 @@ def main(argv=None, env=None, out=None, err=None, ops=None):
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("reopen")
     p.add_argument("key")
-    p.add_argument("--name")
+    p.add_argument("--name", help="celé claude-server-… jméno; bez mezer, . : / a bez # před ( # , { } D F H I P S T W h")
     p = sub.add_parser("stale")
     p.add_argument("--days", type=int, default=JO.STALE_DAYS)
     p.add_argument("--json", action="store_true")

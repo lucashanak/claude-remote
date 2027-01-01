@@ -21,6 +21,7 @@ import com.clauderemote.session.service.term.TermNotice
 import com.clauderemote.storage.FakeKeyValueStore
 import com.clauderemote.storage.ServerStorage
 import com.clauderemote.storage.SessionStorage
+import com.clauderemote.ui.terminal.readJediTermSnapshot
 import com.clauderemote.ui.terminal.SshTerminalStarter
 import com.clauderemote.ui.terminal.SshTtyConnector
 import com.clauderemote.util.FileLogger
@@ -56,10 +57,13 @@ class CrdTabWiringTest {
     private val shells = CopyOnWriteArrayList<ByteArrayOutputStream>()
     /** What the shells may write passes only while it is 0. */
     @Volatile private var hold = java.util.concurrent.CountDownLatch(0)
+    /** How much longer than in fact the terminals have been there: one lost within its first 5 s is connected again only after 4 s. */
+    @Volatile private var older = 0L
     /** Runs while a tab's shell is being built. */
     private var building = {}
     private lateinit var o: SessionOrchestrator
     private var emulator: SshTtyConnector? = null
+    private var jedi: JediTermWidget? = null
 
     @BeforeTest fun setUp() {
         CommFlags.resetForTest()
@@ -75,8 +79,10 @@ class CrdTabWiringTest {
             }
         }
         o.tmuxCommandSeam = { _, _, _ -> true }
-        o.reconnectShellSeam = {
+        o.earlyDeathClockSeam = { System.currentTimeMillis() + older }
+        o.reconnectShellSeam = { s ->
             building()
+            service<TerminalIOService>("terminalIO").append(s.id, "$ ") // its prompt: the attach waits 3 s for one
             val typed = object : ByteArrayOutputStream() {
                 override fun write(b: ByteArray, off: Int, len: Int) { hold.await(); super.write(b, off, len) }
             }.also { b -> shells += b }
@@ -129,6 +135,7 @@ class CrdTabWiringTest {
         tab("a"); tab("b"); tabs.switchTab("a")
         connect("a"); connect("b")
         assertEquals(2, crd.links.size)
+        older += 10_000
     }
 
     @Test fun aConnectedTabHasNoShellAndItsTerminalGoesThroughCrd() {
@@ -262,7 +269,7 @@ class CrdTabWiringTest {
     @Test fun aTabFromBeforeCrdGoesOverAtItsFirstSwitch() {
         beforeCrd()
         crd.up = true; o.crdReady("srv")
-        Thread.sleep(3_000)
+        eventually("its input landed, unasked by any switch") { queued("a", "landed") == queued("a", "taken") }
         o.switchTab("a")
         assertEquals(1, crd.links.count { it.sid == "claude-server-a" }, "the image is asked for at once")
         link("a").out("image")
@@ -335,6 +342,7 @@ class CrdTabWiringTest {
         o.onTerminalOutput = { id, text -> connector.feedOutput(id, text) }
         o.onTerminalPiece = { id, text, processed -> connector.feedOutput(id, text, processed) }
         o.onTabSwitched = { id, tail -> connector.replay(tail); o.kickRedraw(id, 80, 24) }
+        jedi = widget
         widget.createTerminalSession(connector)
         widget.start()
         emulator = connector
@@ -741,6 +749,86 @@ class CrdTabWiringTest {
         link("a").takes = true
         o.sendInput("a", "\r")
         assertEquals(SessionActivity.WORKING, o.sessionActivities.value["a"]); assertFalse(latch())
+    }
+
+    /**
+     * What is meant for the terminal as it is shown says so (`term.see`), also while a dialog is known: the keyboard, the mode button and the other
+     * keys of the bar and the palette, a message, a command typed key by key, the code of a login. An Escape and an arrow from outside the terminal go in any case.
+     */
+    @Test fun whatMayAnswerSaysWhatTheTerminalShowed() {
+        two()
+        val status = service<com.clauderemote.session.service.StatusService>("statusService")
+        fun typed(send: () -> Unit): Set<Boolean> { link("a").fromUser.clear(); send(); return link("a").fromUser.toSet() }
+        for (key in listOf("\u001b[Z", "\r", "\u0003")) assertEquals(setOf(true), typed { o.sendClaudeCommand("a", key) })
+        assertEquals(setOf(true), typed { o.sendMessage("a", "ahoj"); eventually("typed") { link("a").typed.endsWith("ahoj\r") } })
+        for ((key, says) in listOf("\u001b[Z" to true, "\r" to true, "\u001b" to false, "\u001b[A" to false))
+            assertEquals(setOf(says), typed { o.sendChatKey("a", key); eventually("typed") { link("a").typed.endsWith(key) } })
+        assertEquals(setOf(true), typed { o.sendMessage("a", "/compact"); eventually("typed") { link("a").typed.endsWith("/compact\r") } })
+        assertEquals(setOf(true), typed { assertNull(runBlocking { o.submitLoginCode("a", "k1") }); assertTrue(link("a").typed.endsWith("k1\r")) })
+        for (activity in listOf(SessionActivity.WAITING_FOR_INPUT, SessionActivity.APPROVAL_NEEDED)) {
+            status.updateActivity("a", activity)
+            assertEquals(setOf(true), typed { o.sendInput("a", "1") }, "$activity")
+            status.updateActivity("a", activity)
+            assertEquals(setOf(true), typed { o.sendBytes("a", "1".toByteArray()) }, "$activity")
+        }
+    }
+
+    /** Only what the user types into the emulator may wait for the image, and only while no dialog is known. */
+    @Test fun onlyKeysOfTheEmulatorMayWaitForTheImage() {
+        two()
+        val status = service<com.clauderemote.session.service.StatusService>("statusService")
+        fun holds(send: () -> Unit): Set<Boolean> { link("a").holds.clear(); send(); return link("a").holds.toSet() }
+        assertEquals(setOf(true), holds { o.sendInput("a", "x"); o.sendBytes("a", "y".toByteArray()) })
+        assertEquals(setOf(false), holds { o.sendClaudeCommand("a", "x") })
+        assertEquals(setOf(false), holds { o.sendMessage("a", "/compact"); eventually("typed") { link("a").typed.endsWith("/compact\r") } })
+        assertEquals(setOf(false), holds { o.sendMessage("a", "ahoj"); eventually("typed") { link("a").typed.endsWith("ahoj\r") } })
+        for (ask in listOf<() -> Unit>(
+            { status.updateActivity("a", SessionActivity.APPROVAL_NEEDED) },
+            { status.promptTokens.note("a", com.clauderemote.session.service.PromptFingerprint("q:1", com.clauderemote.session.service.PromptKind.QUESTION), text = "?") },
+        )) {
+            status.updateActivity("a", SessionActivity.WAITING_FOR_INPUT)
+            ask(); assertEquals(setOf(false), holds { o.sendInput("a", "1") })
+            status.updateActivity("a", SessionActivity.WAITING_FOR_INPUT)
+            ask(); assertEquals(setOf(false), holds { o.sendBytes("a", "1".toByteArray()) })
+        }
+    }
+
+    /** With the desktop's emulator: it keeps the no-break space of the box, and the screen is asked of the shown tab. */
+    @Test fun theBoxIsFoundOnTheScreenOfTheEmulator() {
+        two(); val emulator = jediTerm(); val rule = "\u2500".repeat(80)
+        o.screenReader = { id ->
+            assertEquals("a", id)
+            readJediTermSnapshot(jedi)
+        }
+        fun asked(): Boolean {
+            emulator.done()
+            val said = CopyOnWriteArrayList<Boolean>(); link("a").sink.takesText { said += it }
+            eventually("an answer") { said.isNotEmpty() }
+            return said.single()
+        }
+        link("a").out("\u001b[2J\u001b[21;1H$rule\u001b[22;1H\u276f\u00a0\u001b[23;1H$rule\u001b[24;1H  manual mode on\u001b[22;3H")
+        assertTrue(asked())
+        for ((row, inIt) in listOf(21 to false, 23 to false, 1 to false, 22 to true)) { link("a").out("\u001b[$row;1H"); assertEquals(inIt, asked(), "the cursor in row $row") }
+        val status = service<com.clauderemote.session.service.StatusService>("statusService")
+        for (dialog in listOf<() -> Unit>( // the app hears of a dialog, the screen still shows the box
+            { status.updateActivity("a", SessionActivity.APPROVAL_NEEDED) },
+            { status.promptTokens.note("a", com.clauderemote.session.service.PromptFingerprint("q:1", com.clauderemote.session.service.PromptKind.QUESTION), text = "?") },
+        )) {
+            dialog(); assertFalse(asked())
+            status.updateActivity("a", SessionActivity.WORKING); assertTrue(asked(), "it is over")
+        }
+        link("a").out("\u001b[24;1H\u001b[2K  Esc to cancel\u001b[22;3H")
+        assertFalse(asked())
+    }
+
+    /** tmux skips the blanks of a row it has erased: the emulator has no space there, and the words below a dialog must be found all the same. */
+    @Test fun anErasedCellIsASpaceOfTheScreen() {
+        two(); val emulator = jediTerm(); val rule = "\u2500".repeat(80); val c = "\u001b[C"
+        fun page(last: String) = "\u001b[2J\u001b[15;1H$rule\u001b[16;1H\u001b[K Do you want to allow it?\u001b[17;1H\u001b[K   1. Yes\u001b[18;1H\u001b[K \u276f 2. No, and tell Claude\u001b[20;1H\u001b[K$last"
+        fun seen(): com.clauderemote.session.service.crp.codec.CrpSee { emulator.done(); return ClaudeInputBox.seen(readJediTermSnapshot(jedi)!!)!! }
+        link("a").out(page("${c}enter${c}to${c}confirm")); assertFalse(seen().words, "a digit answers this one")
+        assertTrue(readJediTermSnapshot(jedi)!!.rows.none { '\u0000' in it.text })
+        link("a").out(page("${c}esc${c}to${c}cancel")); assertTrue(seen().words, "a field")
     }
 
     /** A taken key that did not go in after all: the state before it is back, dialog and all, unless something changed it since. */

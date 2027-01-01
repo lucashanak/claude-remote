@@ -1,0 +1,1201 @@
+{
+  "id": "66-rpc-cmd-template",
+  "title": "rpc.cmd: a write runs only when every byte of its command matches the template",
+  "spec": "6.2",
+  "description": "expect.templates: the texts, a hole is {{NAME}} (gen.py RPC_TEMPLATES says what each may hold; one that stands twice holds the same text). Go and Kotlin MUST return exactly `rule` for every row of expect.cases (null = allowed). A refused command never starts a process.",
+  "framing": "every frame: u32be len | u8 type | u8 flags | u16be hlen | header JSON | blob; each (conn, dir) stream starts with the 8-byte magic",
+  "frames": [
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "000003d0500003cc7b22636d64223a224e3d27636c617564652d7365727665722d6b617361275c6e202020202020443d5c2224484f4d452f2e636c617564652d72656d6f74655c223b206d6b646972202d70205c2224445c2220323e2f6465762f6e756c6c3b20463d5c2224442f6661766f72697465735c225c6e2020202020202820666c6f636b202d772033202d782039207c7c20657869742037355c6e20202020202020206966205b202d65205c2224465c22205d207c7c205b202d4c205c2224465c22205d3b207468656e205b202d66205c2224465c22205d202626205b2021202d4c205c2224465c22205d202626205b202d72205c2224465c22205d207c7c206578697420313b2066695c6e2020202020202020543d24286d6b74656d70205c2224442f6661766f72697465732e746d702e5858585858585c2229207c7c206578697420315c6e202020202020202028206966205b202d65205c2224465c22205d3b207468656e207472202d6420275c5c7227203c205c2224465c22207c204c435f414c4c3d432067726570202d61717846202d2d205c22244e5c223b20473d243f3b20656c736520473d313b2066693b205b205c2224475c22202d6c652031205d207c7c206578697420315c6e6966205b205c2224475c22203d2031205d3b207468656e207b205b202d65205c2224465c22205d202626207472202d6420275c5c7227203c205c2224465c22207c2061776b20276c656e677468273b207072696e7466202725735c5c6e27205c22244e5c223b207d207c207461696c202d6e20353030203e205c2224545c22202626206d76202d66205c2224545c22205c2224465c22207c7c206578697420313b2066695c6e2020202020202020293b20533d243f3b20726d202d66205c2224545c223b205b205c2224535c22203d2030205d207c7c2065786974205c2224535c225c6e20202020202020206563686f205f5f43525f4641565f424547494e5f5f5c6e20202020202020205b202d65205c2224465c22205d202626207472202d6420275c5c7227203c205c2224465c22207c2061776b20276c656e677468207b207072696e74205c22464156205c22202430207d275c6e20202020202020206578697420305c6e2020202020202920393c3e5c2224442f6661766f72697465732e6c6f636b5c223b20523d243f3b206563686f3b206563686f205c225f5f43525f4641565f5f2072633d24525c22222c22657870223a313739333939303030353030302c226964223a38302c226b696e64223a2273686f7274222c226d223a2265786563222c226d73223a353030302c22746167223a226661762e7772697465227d",
+      "type": 80,
+      "typeName": "RPC",
+      "header": {
+        "id": 80,
+        "m": "exec",
+        "tag": "fav.write",
+        "cmd": "N='claude-server-kasa'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "ms": 5000,
+        "kind": "short",
+        "exp": 1793990005000
+      }
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "0000006c5101002f7b226964223a38302c226c617374223a747275652c226f6b223a747275652c2270617274223a302c227263223a307d5f5f43525f4641565f424547494e5f5f0a46415620636c617564652d7365727665722d6b6173610a0a5f5f43525f4641565f5f2072633d300a",
+      "type": 81,
+      "typeName": "RPCRES",
+      "header": {
+        "id": 80,
+        "ok": true,
+        "rc": 0,
+        "part": 0,
+        "last": true
+      },
+      "blobHex": "5f5f43525f4641565f424547494e5f5f0a46415620636c617564652d7365727665722d6b6173610a0a5f5f43525f4641565f5f2072633d300a",
+      "blobText": "__CR_FAV_BEGIN__\nFAV claude-server-kasa\n\n__CR_FAV__ rc=0\n"
+    },
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "000003d6500003d27b22636d64223a224e3d27636c617564652d7365727665722d6b617361275c6e202020202020443d5c2224484f4d452f2e636c617564652d72656d6f74655c223b206d6b646972202d70205c2224445c2220323e2f6465762f6e756c6c3b20463d5c2224442f6661766f72697465735c225c6e2020202020202820666c6f636b202d772033202d782039207c7c20657869742037355c6e20202020202020206966205b202d65205c2224465c22205d207c7c205b202d4c205c2224465c22205d3b207468656e205b202d66205c2224465c22205d202626205b2021202d4c205c2224465c22205d202626205b202d72205c2224465c22205d207c7c206578697420313b2066695c6e2020202020202020543d24286d6b74656d70205c2224442f6661766f72697465732e746d702e5858585858585c2229207c7c206578697420315c6e202020202020202028206966205b202d65205c2224465c22205d3b207468656e207472202d6420275c5c7227203c205c2224465c22207c204c435f414c4c3d432067726570202d61717846202d2d205c22244e5c223b20473d243f3b20656c736520473d313b2066693b205b205c2224475c22202d6c652031205d207c7c206578697420315c6e6966205b205c2224475c22203d2031205d3b207468656e207b205b202d65205c2224465c22205d202626207472202d6420275c5c7227203c205c2224465c22207c2061776b20276c656e677468273b207072696e7466202725735c5c6e27205c22244e5c223b207d207c207461696c202d6e20353030203e205c2224545c22202626206d76202d66205c2224545c22205c2224465c22207c7c206578697420313b2066695c6e2020202020202020293b20533d243f3b20726d202d66205c2224545c223b205b205c2224535c22203d2030205d207c7c2065786974205c2224535c225c6e20202020202020206563686f205f5f43525f4641565f424547494e5f5f5c6e20202020202020205b202d65205c2224465c22205d202626207472202d6420275c5c7227203c205c2224465c22207c2061776b20276c656e677468207b207072696e74205c22464156205c22202430207d275c6e20202020202020206578697420305c6e2020202020202920393c3e5c2224442f6661766f72697465732e6c6f636b5c223b20523d243f3b206563686f3b206563686f205c225f5f43525f4641565f5f2072633d24525c223b2074727565222c22657870223a313739333939303030353030302c226964223a38312c226b696e64223a2273686f7274222c226d223a2265786563222c226d73223a353030302c22746167223a226661762e7772697465227d",
+      "type": 80,
+      "typeName": "RPC",
+      "header": {
+        "id": 81,
+        "m": "exec",
+        "tag": "fav.write",
+        "cmd": "N='claude-server-kasa'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"; true",
+        "ms": 5000,
+        "kind": "short",
+        "exp": 1793990005000
+      }
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "000000515100004d7b22636f6465223a22455f44454e494544222c226964223a38312c226c617374223a747275652c226f6b223a66616c73652c2270617274223a302c2272756c65223a2274656d706c617465227d",
+      "type": 81,
+      "typeName": "RPCRES",
+      "header": {
+        "id": 81,
+        "ok": false,
+        "code": "E_DENIED",
+        "part": 0,
+        "last": true,
+        "rule": "template"
+      }
+    },
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "000002f7500102ed7b22636d64223a22682829207b2073686132353673756d203c205c2224315c22207c20637574202d64272027202d66313b207d3b20663d2428726561646c696e6b202d66202d2d207e2f27636c617564652d72656d6f74652f434c415544452e6d642729207c7c206578697420313b205b2021202d65205c2224665c22205d207c7c205b202d66205c2224665c22205d207c7c206578697420313b20743d24286d6b74656d70205c2224662e5858585858585c2229207c7c206578697420313b20747261702027726d202d66202d2d205c2224745c222720455849543b206966205b202d65205c2224665c22205d3b207468656e206370202d70202d2d205c2224665c22205c2224745c223b20656c73652063686d6f64203d7277205c2224745c223b206669207c7c206578697420313b20636174203e205c2224745c22202626205b205c22242868205c2224745c22295c22203d2061396533313832653338336632666265326166323833383236616662386261336635373266336332646162616337376237333831313938363834636336353965205d207c7c206578697420313b20633d2d3b205b2021202d65205c2224665c22205d207c7c20633d242868205c2224665c22293b205b205c2224635c2220213d2061396533313832653338336632666265326166323833383236616662386261336635373266336332646162616337376237333831313938363834636336353965205d207c7c206578697420303b205b205c2224635c22203d2035316235303461363733653666313036306663663237633466396237393038663161353136343632353564636466616462656639316437613033653164356136205d207c7c206578697420393b206d76202d66202d2d205c2224745c22205c2224665c22222c22657870223a313739333939303031303030302c226964223a38322c226b696e64223a2273686f7274222c226d223a2265786563222c226d73223a31303030302c22746167223a22636c617564656d642e73617665227d23206e65770a",
+      "type": 80,
+      "typeName": "RPC",
+      "header": {
+        "id": 82,
+        "m": "exec",
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- ~/'claude-remote/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "ms": 10000,
+        "kind": "short",
+        "exp": 1793990010000
+      },
+      "blobHex": "23206e65770a",
+      "blobText": "# new\n"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "000000335100002f7b226964223a38322c226c617374223a747275652c226f6b223a747275652c2270617274223a302c227263223a307d",
+      "type": 81,
+      "typeName": "RPCRES",
+      "header": {
+        "id": 82,
+        "ok": true,
+        "rc": 0,
+        "part": 0,
+        "last": true
+      }
+    }
+  ],
+  "streams": [
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "excerpt": true,
+      "maxFrame": 1048576,
+      "hex": "894352500d0a1a0a000003d0500003cc7b22636d64223a224e3d27636c617564652d7365727665722d6b617361275c6e202020202020443d5c2224484f4d452f2e636c617564652d72656d6f74655c223b206d6b646972202d70205c2224445c2220323e2f6465762f6e756c6c3b20463d5c2224442f6661766f72697465735c225c6e2020202020202820666c6f636b202d772033202d782039207c7c20657869742037355c6e20202020202020206966205b202d65205c2224465c22205d207c7c205b202d4c205c2224465c22205d3b207468656e205b202d66205c2224465c22205d202626205b2021202d4c205c2224465c22205d202626205b202d72205c2224465c22205d207c7c206578697420313b2066695c6e2020202020202020543d24286d6b74656d70205c2224442f6661766f72697465732e746d702e5858585858585c2229207c7c206578697420315c6e202020202020202028206966205b202d65205c2224465c22205d3b207468656e207472202d6420275c5c7227203c205c2224465c22207c204c435f414c4c3d432067726570202d61717846202d2d205c22244e5c223b20473d243f3b20656c736520473d313b2066693b205b205c2224475c22202d6c652031205d207c7c206578697420315c6e6966205b205c2224475c22203d2031205d3b207468656e207b205b202d65205c2224465c22205d202626207472202d6420275c5c7227203c205c2224465c22207c2061776b20276c656e677468273b207072696e7466202725735c5c6e27205c22244e5c223b207d207c207461696c202d6e20353030203e205c2224545c22202626206d76202d66205c2224545c22205c2224465c22207c7c206578697420313b2066695c6e2020202020202020293b20533d243f3b20726d202d66205c2224545c223b205b205c2224535c22203d2030205d207c7c2065786974205c2224535c225c6e20202020202020206563686f205f5f43525f4641565f424547494e5f5f5c6e20202020202020205b202d65205c2224465c22205d202626207472202d6420275c5c7227203c205c2224465c22207c2061776b20276c656e677468207b207072696e74205c22464156205c22202430207d275c6e20202020202020206578697420305c6e2020202020202920393c3e5c2224442f6661766f72697465732e6c6f636b5c223b20523d243f3b206563686f3b206563686f205c225f5f43525f4641565f5f2072633d24525c22222c22657870223a313739333939303030353030302c226964223a38302c226b696e64223a2273686f7274222c226d223a2265786563222c226d73223a353030302c22746167223a226661762e7772697465227d000003d6500003d27b22636d64223a224e3d27636c617564652d7365727665722d6b617361275c6e202020202020443d5c2224484f4d452f2e636c617564652d72656d6f74655c223b206d6b646972202d70205c2224445c2220323e2f6465762f6e756c6c3b20463d5c2224442f6661766f72697465735c225c6e2020202020202820666c6f636b202d772033202d782039207c7c20657869742037355c6e20202020202020206966205b202d65205c2224465c22205d207c7c205b202d4c205c2224465c22205d3b207468656e205b202d66205c2224465c22205d202626205b2021202d4c205c2224465c22205d202626205b202d72205c2224465c22205d207c7c206578697420313b2066695c6e2020202020202020543d24286d6b74656d70205c2224442f6661766f72697465732e746d702e5858585858585c2229207c7c206578697420315c6e202020202020202028206966205b202d65205c2224465c22205d3b207468656e207472202d6420275c5c7227203c205c2224465c22207c204c435f414c4c3d432067726570202d61717846202d2d205c22244e5c223b20473d243f3b20656c736520473d313b2066693b205b205c2224475c22202d6c652031205d207c7c206578697420315c6e6966205b205c2224475c22203d2031205d3b207468656e207b205b202d65205c2224465c22205d202626207472202d6420275c5c7227203c205c2224465c22207c2061776b20276c656e677468273b207072696e7466202725735c5c6e27205c22244e5c223b207d207c207461696c202d6e20353030203e205c2224545c22202626206d76202d66205c2224545c22205c2224465c22207c7c206578697420313b2066695c6e2020202020202020293b20533d243f3b20726d202d66205c2224545c223b205b205c2224535c22203d2030205d207c7c2065786974205c2224535c225c6e20202020202020206563686f205f5f43525f4641565f424547494e5f5f5c6e20202020202020205b202d65205c2224465c22205d202626207472202d6420275c5c7227203c205c2224465c22207c2061776b20276c656e677468207b207072696e74205c22464156205c22202430207d275c6e20202020202020206578697420305c6e2020202020202920393c3e5c2224442f6661766f72697465732e6c6f636b5c223b20523d243f3b206563686f3b206563686f205c225f5f43525f4641565f5f2072633d24525c223b2074727565222c22657870223a313739333939303030353030302c226964223a38312c226b696e64223a2273686f7274222c226d223a2265786563222c226d73223a353030302c22746167223a226661762e7772697465227d000002f7500102ed7b22636d64223a22682829207b2073686132353673756d203c205c2224315c22207c20637574202d64272027202d66313b207d3b20663d2428726561646c696e6b202d66202d2d207e2f27636c617564652d72656d6f74652f434c415544452e6d642729207c7c206578697420313b205b2021202d65205c2224665c22205d207c7c205b202d66205c2224665c22205d207c7c206578697420313b20743d24286d6b74656d70205c2224662e5858585858585c2229207c7c206578697420313b20747261702027726d202d66202d2d205c2224745c222720455849543b206966205b202d65205c2224665c22205d3b207468656e206370202d70202d2d205c2224665c22205c2224745c223b20656c73652063686d6f64203d7277205c2224745c223b206669207c7c206578697420313b20636174203e205c2224745c22202626205b205c22242868205c2224745c22295c22203d2061396533313832653338336632666265326166323833383236616662386261336635373266336332646162616337376237333831313938363834636336353965205d207c7c206578697420313b20633d2d3b205b2021202d65205c2224665c22205d207c7c20633d242868205c2224665c22293b205b205c2224635c2220213d2061396533313832653338336632666265326166323833383236616662386261336635373266336332646162616337376237333831313938363834636336353965205d207c7c206578697420303b205b205c2224635c22203d2035316235303461363733653666313036306663663237633466396237393038663161353136343632353564636466616462656639316437613033653164356136205d207c7c206578697420393b206d76202d66202d2d205c2224745c22205c2224665c22222c22657870223a313739333939303031303030302c226964223a38322c226b696e64223a2273686f7274222c226d223a2265786563222c226d73223a31303030302c22746167223a22636c617564656d642e73617665227d23206e65770a"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "excerpt": true,
+      "maxFrame": 1048576,
+      "hex": "894352500d0a1a0a0000006c5101002f7b226964223a38302c226c617374223a747275652c226f6b223a747275652c2270617274223a302c227263223a307d5f5f43525f4641565f424547494e5f5f0a46415620636c617564652d7365727665722d6b6173610a0a5f5f43525f4641565f5f2072633d300a000000515100004d7b22636f6465223a22455f44454e494544222c226964223a38312c226c617374223a747275652c226f6b223a66616c73652c2270617274223a302c2272756c65223a2274656d706c617465227d000000335100002f7b226964223a38322c226c617374223a747275652c226f6b223a747275652c2270617274223a302c227263223a307d"
+    }
+  ],
+  "expect": {
+    "templates": {
+      "fav.write": [
+        "N={{Q1}}\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "N={{Q1}}\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -- \"$N\" | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\""
+      ],
+      "fav.move": [
+        "O={{Q1}}; N={{Q2}}\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\""
+      ],
+      "claudemd.save": [
+        "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- {{P}}) || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = {{H1}} ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != {{H1}} ] || exit 0; [ \"$c\" = {{H0}} ] || exit 9; mv -f -- \"$t\" \"$f\""
+      ],
+      "logship": [
+        "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/{{L}}\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\""
+      ]
+    },
+    "cases": [
+      {
+        "tag": "fav.write",
+        "cmd": "N='claude-server-kasa'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": null,
+        "why": "add"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N='claude-server-kasa'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -- \"$N\" | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": null,
+        "why": "remove"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N='claude-server-ölo'\\''x'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": null,
+        "why": "a quote and diacritics"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N=''\\'''\\'''\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": null,
+        "why": "a name of two quotes"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N='-n x$(id);`id`'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": null,
+        "why": "quoted text is only text"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O='claude-server-a'; N='claude-server-My Project'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": null,
+        "why": "move"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O='a'; N='a'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": null,
+        "why": "both names are the same"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- ~/'claude-remote/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": null,
+        "why": "the home directory"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- ~/'CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": null,
+        "why": "right in the home directory"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/home/user/it'\\''s ö/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = - ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": null,
+        "why": "no old file"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": null,
+        "why": "old and new text are the same"
+      },
+      {
+        "tag": "logship",
+        "cmd": "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/android-706cbd7b.log\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
+        "rule": null,
+        "why": "append"
+      },
+      {
+        "tag": "logship",
+        "cmd": "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/....log\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
+        "rule": null,
+        "why": "three dots are a name"
+      },
+      {
+        "tag": "logship",
+        "cmd": "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.log\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
+        "rule": null,
+        "why": "64 characters"
+      },
+      {
+        "tag": "logship",
+        "cmd": "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/x.log.log\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
+        "rule": null,
+        "why": "an id that ends in .log"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N='claude-server-kasa'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"; true",
+        "rule": "template",
+        "why": "one more command"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N='claude-server-kasa'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"\n",
+        "rule": "template",
+        "why": "one more byte"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": " N='claude-server-kasa'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "a byte in front"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N='claude-server-kasa'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R",
+        "rule": "template",
+        "why": "one byte less"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N='claude-server-kasa'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 501 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "another byte"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N=$(id)\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "a substitution in the hole"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N=\"a\"\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "double quotes"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N=a\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "no quotes"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N='a'b\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "text behind the quotes"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N='a''b'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "two strings"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N='a';true;'b'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "a command between two strings"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N='a\nb'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "a newline in the name"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N='a\rb'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "a carriage return in the name"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N='a'\\''b\nc'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "a newline behind a quote"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "O='a'; N='b'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "the template of another tag"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "N='claude-server-kasa'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "the template of another tag"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "true",
+        "rule": "template",
+        "why": "another command"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N='claude-server-kill-session'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "text:kill-session",
+        "why": "deny_scan goes first"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/notes.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "another file"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md/') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "a slash at the end"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md/y') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "a file in a folder of that name"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/MYCLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "a longer name"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/'\\''CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "the name begins with a quote"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '~/claude-remote/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "a quoted ~/ is not the home directory"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- ~'/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "~ without its slash"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- ~/x/CLAUDE.md) || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "no quotes"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- \"$HOME\"/'CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "a variable"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x\n/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "a newline in the path"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = A9E3182E383F2FBE2AF283826AFB8BA3F572F3C2DABAC77B7381198684CC659E ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != A9E3182E383F2FBE2AF283826AFB8BA3F572F3C2DABAC77B7381198684CC659E ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "upper-case digits"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = 9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != 9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "63 digits"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e0 ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e0 ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "65 digits"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = - ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != - ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "no new hash"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" =  ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "an empty old hash"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "two different new hashes"
+      },
+      {
+        "tag": "logship",
+        "cmd": "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/../x.log\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
+        "rule": "template",
+        "why": "a path"
+      },
+      {
+        "tag": "logship",
+        "cmd": "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/...log\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
+        "rule": "template",
+        "why": "the folder above"
+      },
+      {
+        "tag": "logship",
+        "cmd": "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/..log\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
+        "rule": "template",
+        "why": "the folder itself"
+      },
+      {
+        "tag": "logship",
+        "cmd": "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/.log\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
+        "rule": "template",
+        "why": "no id"
+      },
+      {
+        "tag": "logship",
+        "cmd": "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.log\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
+        "rule": "template",
+        "why": "65 characters"
+      },
+      {
+        "tag": "logship",
+        "cmd": "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/a b.log\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
+        "rule": "template",
+        "why": "a space"
+      },
+      {
+        "tag": "logship",
+        "cmd": "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/$(id).log\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
+        "rule": "template",
+        "why": "a substitution"
+      },
+      {
+        "tag": "logship",
+        "cmd": "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/ö.log\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
+        "rule": "template",
+        "why": "not ASCII"
+      },
+      {
+        "tag": "logship",
+        "cmd": "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/a.txt\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
+        "rule": "template",
+        "why": "another extension"
+      },
+      {
+        "tag": "logship",
+        "cmd": "cat",
+        "rule": "template",
+        "why": "another command"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N=''\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "an empty name"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N=''\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -- \"$N\" | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "an empty name"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O=''; N='b'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "an empty old name"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O='a'; N=''\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "an empty new name"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N=$(x)\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'$(x)' instead of Q1"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N=$(x)'ab'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'$(x)' in front of Q1"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N='ab'$(x)\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'$(x)' behind Q1"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N=a;id\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'a;id' instead of Q1"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N=a;id'ab'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'a;id' in front of Q1"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N='ab'a;id\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'a;id' behind Q1"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N=x|sh\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'x|sh' instead of Q1"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N=x|sh'ab'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'x|sh' in front of Q1"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N='ab'x|sh\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'x|sh' behind Q1"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N=a\nid\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'a\\nid' instead of Q1"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N=a\nid'ab'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'a\\nid' in front of Q1"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N='ab'a\nid\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'a\\nid' behind Q1"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N=\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "nothing instead of Q1"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N=$(x)\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -- \"$N\" | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'$(x)' instead of Q1"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N=$(x)'ab'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -- \"$N\" | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'$(x)' in front of Q1"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N='ab'$(x)\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -- \"$N\" | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'$(x)' behind Q1"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N=a;id\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -- \"$N\" | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'a;id' instead of Q1"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N=a;id'ab'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -- \"$N\" | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'a;id' in front of Q1"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N='ab'a;id\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -- \"$N\" | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'a;id' behind Q1"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N=x|sh\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -- \"$N\" | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'x|sh' instead of Q1"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N=x|sh'ab'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -- \"$N\" | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'x|sh' in front of Q1"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N='ab'x|sh\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -- \"$N\" | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'x|sh' behind Q1"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N=a\nid\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -- \"$N\" | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'a\\nid' instead of Q1"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N=a\nid'ab'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -- \"$N\" | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'a\\nid' in front of Q1"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N='ab'a\nid\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -- \"$N\" | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'a\\nid' behind Q1"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N=\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -- \"$N\" | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "nothing instead of Q1"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O=$(x); N='cd'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'$(x)' instead of Q1"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O=$(x)'ab'; N='cd'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'$(x)' in front of Q1"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O='ab'$(x); N='cd'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'$(x)' behind Q1"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O=a;id; N='cd'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'a;id' instead of Q1"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O=a;id'ab'; N='cd'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'a;id' in front of Q1"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O='ab'a;id; N='cd'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'a;id' behind Q1"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O=x|sh; N='cd'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'x|sh' instead of Q1"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O=x|sh'ab'; N='cd'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'x|sh' in front of Q1"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O='ab'x|sh; N='cd'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'x|sh' behind Q1"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O=a\nid; N='cd'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'a\\nid' instead of Q1"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O=a\nid'ab'; N='cd'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'a\\nid' in front of Q1"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O='ab'a\nid; N='cd'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'a\\nid' behind Q1"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O=; N='cd'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "nothing instead of Q1"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O='ab'; N=$(x)\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'$(x)' instead of Q2"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O='ab'; N=$(x)'cd'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'$(x)' in front of Q2"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O='ab'; N='cd'$(x)\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'$(x)' behind Q2"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O='ab'; N=a;id\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'a;id' instead of Q2"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O='ab'; N=a;id'cd'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'a;id' in front of Q2"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O='ab'; N='cd'a;id\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'a;id' behind Q2"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O='ab'; N=x|sh\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'x|sh' instead of Q2"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O='ab'; N=x|sh'cd'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'x|sh' in front of Q2"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O='ab'; N='cd'x|sh\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'x|sh' behind Q2"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O='ab'; N=a\nid\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'a\\nid' instead of Q2"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O='ab'; N=a\nid'cd'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'a\\nid' in front of Q2"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O='ab'; N='cd'a\nid\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "'a\\nid' behind Q2"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O='ab'; N=\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "nothing instead of Q2"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- $(x)) || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'$(x)' instead of P"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- $(x)'/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'$(x)' in front of P"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md'$(x)) || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'$(x)' behind P"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- a;id) || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'a;id' instead of P"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- a;id'/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'a;id' in front of P"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md'a;id) || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'a;id' behind P"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- x|sh) || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'x|sh' instead of P"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- x|sh'/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'x|sh' in front of P"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md'x|sh) || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'x|sh' behind P"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- a\nid) || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'a\\nid' instead of P"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- a\nid'/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'a\\nid' in front of P"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md'a\nid) || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'a\\nid' behind P"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- ) || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "nothing instead of P"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = $(x) ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != $(x) ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'$(x)' instead of H1"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = $(x)a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != $(x)a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'$(x)' in front of H1"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e$(x) ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e$(x) ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'$(x)' behind H1"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a;id ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a;id ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'a;id' instead of H1"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a;ida9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a;ida9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'a;id' in front of H1"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659ea;id ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659ea;id ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'a;id' behind H1"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = x|sh ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != x|sh ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'x|sh' instead of H1"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = x|sha9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != x|sha9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'x|sh' in front of H1"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659ex|sh ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659ex|sh ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'x|sh' behind H1"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a\nid ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a\nid ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'a\\nid' instead of H1"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a\nida9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a\nida9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'a\\nid' in front of H1"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659ea\nid ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659ea\nid ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'a\\nid' behind H1"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" =  ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" !=  ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "nothing instead of H1"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = $(x) ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'$(x)' instead of H0"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = $(x)51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'$(x)' in front of H0"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6$(x) ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'$(x)' behind H0"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = a;id ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'a;id' instead of H0"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = a;id51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'a;id' in front of H0"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6a;id ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'a;id' behind H0"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = x|sh ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'x|sh' instead of H0"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = x|sh51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'x|sh' in front of H0"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6x|sh ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'x|sh' behind H0"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = a\nid ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'a\\nid' instead of H0"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = a\nid51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'a\\nid' in front of H0"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6a\nid ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "'a\\nid' behind H0"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" =  ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "nothing instead of H0"
+      },
+      {
+        "tag": "logship",
+        "cmd": "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/$(x)\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
+        "rule": "template",
+        "why": "'$(x)' instead of L"
+      },
+      {
+        "tag": "logship",
+        "cmd": "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/$(x)a.log\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
+        "rule": "template",
+        "why": "'$(x)' in front of L"
+      },
+      {
+        "tag": "logship",
+        "cmd": "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/a.log$(x)\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
+        "rule": "template",
+        "why": "'$(x)' behind L"
+      },
+      {
+        "tag": "logship",
+        "cmd": "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/a;id\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
+        "rule": "template",
+        "why": "'a;id' instead of L"
+      },
+      {
+        "tag": "logship",
+        "cmd": "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/a;ida.log\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
+        "rule": "template",
+        "why": "'a;id' in front of L"
+      },
+      {
+        "tag": "logship",
+        "cmd": "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/a.loga;id\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
+        "rule": "template",
+        "why": "'a;id' behind L"
+      },
+      {
+        "tag": "logship",
+        "cmd": "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/x|sh\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
+        "rule": "template",
+        "why": "'x|sh' instead of L"
+      },
+      {
+        "tag": "logship",
+        "cmd": "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/x|sha.log\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
+        "rule": "template",
+        "why": "'x|sh' in front of L"
+      },
+      {
+        "tag": "logship",
+        "cmd": "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/a.logx|sh\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
+        "rule": "template",
+        "why": "'x|sh' behind L"
+      },
+      {
+        "tag": "logship",
+        "cmd": "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/a\nid\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
+        "rule": "template",
+        "why": "'a\\nid' instead of L"
+      },
+      {
+        "tag": "logship",
+        "cmd": "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/a\nida.log\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
+        "rule": "template",
+        "why": "'a\\nid' in front of L"
+      },
+      {
+        "tag": "logship",
+        "cmd": "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/a.loga\nid\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
+        "rule": "template",
+        "why": "'a\\nid' behind L"
+      },
+      {
+        "tag": "logship",
+        "cmd": "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
+        "rule": "template",
+        "why": "nothing instead of L"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = $(x)$(x)$(x)$(x)$(x)$(x)$(x)$(x)$(x)$(x)$(x)$(x)$(x)$(x)$(x)$(x) ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != $(x)$(x)$(x)$(x)$(x)$(x)$(x)$(x)$(x)$(x)$(x)$(x)$(x)$(x)$(x)$(x) ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "a command as long as a hash"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- ~/$(x)'x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "a command between ~/ and the quotes"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O=ab'; N=cd'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "no opening quotes"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- $(x)~/'x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "a command in front of ~/"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- a;id ~/'x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "a command in front of ~/"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "M='ab'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "another byte in front of a hole"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "M='ab'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -- \"$N\" | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "another byte in front of a hole"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O='ab'; M='cd'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "rule": "template",
+        "why": "another byte in front of a hole"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemq \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "rule": "template",
+        "why": "another byte in front of a hole"
+      },
+      {
+        "tag": "logship",
+        "cmd": "D=\"$HOME/.claude-remote/logz\"; mkdir -p \"$D\"; F=\"$D/a.log\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
+        "rule": "template",
+        "why": "another byte in front of a hole"
+      }
+    ]
+  }
+}

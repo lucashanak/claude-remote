@@ -47,8 +47,8 @@ class FolderPolicyStorage(private val prefs: KeyValueStore) {
     /**
      * The policy for a session in [folder]: the one keyed on that folder, or on
      * the nearest folder above it (see [policyCoversFolder]). Keys and [folder]
-     * are both compared in [canonicalPolicyFolder] form, so `kontexta`,
-     * `~/kontexta` and `/home/lucas/kontexta` find the same policy whichever
+     * are both compared in [canonicalPolicyFolder] form, so `korvetta`,
+     * `~/korvetta` and `/home/user/korvetta` find the same policy whichever
      * spelling stored it — the server file is matched as written, not rewritten.
      */
     fun get(serverId: String, folder: String, home: String? = null): FolderPolicy {
@@ -70,8 +70,8 @@ class FolderPolicyStorage(private val prefs: KeyValueStore) {
 
     /**
      * The folder of a tab attached from a tmux name is a bare last segment (TmuxNameParser:
-     * `.` rewritten to `_`, possibly cut short), not a path: `~/work/kontexta` arrives as
-     * `kontexta`, and reading it as home-relative applied `~/kontexta`'s rule. null for a path.
+     * `.` rewritten to `_`, possibly cut short), not a path: `~/work/korvetta` arrives as
+     * `korvetta`, and reading it as home-relative applied `~/korvetta`'s rule. null for a path.
      * (A STORED bare key is the user's own spelling of `~/<key>` and stays home-relative.)
      */
     private fun tmuxSegment(folder: String): String? {
@@ -81,15 +81,15 @@ class FolderPolicyStorage(private val prefs: KeyValueStore) {
 
     /**
      * A tmux-derived [segment]: the rule whose folder ends in that segment (as tmux spells it),
-     * but only when exactly one folder does. Two candidates (`~/kontexta` and
-     * `~/work/kontexta`) cannot be told apart from the segment, so neither applies rather than
+     * but only when exactly one folder does. Two candidates (`~/korvetta` and
+     * `~/work/korvetta`) cannot be told apart from the segment, so neither applies rather than
      * the wrong one.
      */
     private fun lossyMatch(rules: List<PolicyRow>, segment: String): FolderPolicy {
-        // Both sides in tmux's spelling: the segment may still arrive unsanitized (`nekrachni.plus`).
-        val wanted = TmuxNameParser.sanitize(segment)
+        // Both sides as a new name spells them: the segment may come from an older name (`my.site`, `C#Projects`).
+        val wanted = TmuxNameParser.newName(segment)
         val fits = rules.filter {
-            TmuxNameParser.sanitize(it.canonical.trimEnd('/').substringAfterLast('/')) == wanted
+            TmuxNameParser.newName(it.canonical.trimEnd('/').substringAfterLast('/')) == wanted
         }
         val folders = fits.map { it.canonical }.distinct()
         if (folders.size != 1) return FolderPolicy()

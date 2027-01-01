@@ -85,6 +85,7 @@ class CloudflareProxy(
             // pong-timeout is our fastest dead-link signal — a tighter interval
             // means the auto-reconnect fires sooner after a handover drop.
             .pingInterval(15, TimeUnit.SECONDS)
+            .socketFactory(NoLinger)
             .build()
         client = okClient
 
@@ -95,6 +96,7 @@ class CloudflareProxy(
         keepAliveInput = KeepAliveInput(pipedInput!!)
 
         wsOutputStream = WebSocketOutputStream(pulse)
+        pulse.abort = { close() }
 
         tunnelForTest?.let { open ->
             // the seam (tests): the WebSocket leg replaced by [open]; everything else is this proxy's own code
@@ -127,7 +129,7 @@ class CloudflareProxy(
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) = deliver(bytes.toByteArray())
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                FileLogger.error(TAG, "WebSocket failure: ${t.message}", t)
+                if (closed) FileLogger.log(TAG, "WebSocket ended: ${t.message}") else FileLogger.error(TAG, "WebSocket failure: ${t.message}", t)
                 connectError = t.message ?: "WebSocket connection failed"
                 latch.countDown()
                 closePipes()
@@ -227,10 +229,22 @@ class CloudflareProxy(
         keepAlive?.stop()
         try { testTunnel?.close() } catch (_: Exception) {}
         closePipes()
-        try { webSocket?.close(1000, "Client closing") } catch (_: Exception) {}
+        // never close(): it would still send what is queued, input typed into a connection that is gone
+        try { webSocket?.cancel() } catch (_: Exception) {}
         try { client?.dispatcher?.executorService?.shutdown() } catch (_: Exception) {}
         webSocket = null
         client = null
+    }
+
+    /** Plain sockets that drop what was not sent when they are closed (see [TransportWriteGuard]). */
+    private object NoLinger : javax.net.SocketFactory() {
+        override fun createSocket() = Socket().apply { setSoLinger(true, 0) }
+        override fun createSocket(host: String, port: Int) = createSocket().apply { connect(java.net.InetSocketAddress(host, port)) }
+        override fun createSocket(host: String, port: Int, localHost: java.net.InetAddress, localPort: Int) =
+            createSocket().apply { bind(java.net.InetSocketAddress(localHost, localPort)); connect(java.net.InetSocketAddress(host, port)) }
+        override fun createSocket(host: java.net.InetAddress, port: Int) = createSocket().apply { connect(java.net.InetSocketAddress(host, port)) }
+        override fun createSocket(host: java.net.InetAddress, port: Int, localHost: java.net.InetAddress, localPort: Int) =
+            createSocket().apply { bind(java.net.InetSocketAddress(localHost, localPort)); connect(java.net.InetSocketAddress(host, port)) }
     }
 
     private fun closePipes() {

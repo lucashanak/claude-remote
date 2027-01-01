@@ -376,8 +376,8 @@ object ClaudeConfig {
             else -> "elif tmux has-session -t $target 2>/dev/null; then " +
                 "echo ${sq("claude-remote: tmux session $tmuxSessionName already exists — not killing it, not attaching it; start the new session under another name")} >&2; false; "
         }
-        // `-t '=name'`: plain `-t` prefix-matches, so killing "proj--cashy"
-        // would also hit a live "proj--cashy-2" (measured on tmux 3.5a).
+        // `-t '=name'`: plain `-t` prefix-matches, so killing "proj--kasa"
+        // would also hit a live "proj--kasa-2" (measured on tmux 3.5a).
         // `=` forces an exact-name match for a target-session.
         // Never for a fresh launch (Refuse): in a tab or detached (V16), a taken name fails new-session.
         return socketGuardHead() +
@@ -385,7 +385,7 @@ object ClaudeConfig {
                 "else " +
                 optionsPreludeBody() +
                 (if (onExisting is OnExisting.Refuse) "" else killExistingBody(target)) +
-                createBody(sq(tmuxSessionName), sq(claudeCmd), detached, launchNonce, paneTarget = sq("=$tmuxSessionName:")) +
+                createBody(sq(TmuxNameParser.formatLiteral(tmuxSessionName)), sq(claudeCmd), detached, launchNonce, paneTarget = sq("=$tmuxSessionName:")) +
                 "; fi"
     }
 
@@ -399,6 +399,20 @@ object ClaudeConfig {
 
     /** `"$NAME"`: the session name as `cr-session` holds it. */
     internal const val NAME_WORD = "\"\$NAME\""
+    /**
+     * [NAME_WORD] for `new-session -s`, which expands it as a format: [TmuxNameParser.formatLiteral] in sed (the runs of
+     * `#` before a `[` are set aside as newlines, the rest is doubled). A name never holds a newline.
+     */
+    internal const val NAME_FORMAT_WORD =
+        "\"\$(printf '%s' $NAME_WORD | sed ':a;s/#\\(\\n*\\)\\[/\\n\\1[/;ta;s/#/##/g;s/\\n/#/g')\""
+
+    /**
+     * The word for an argument tmux expands as a format, when the command holds [name] in a variable: [plain], that
+     * variable's own word, unless the name has a `#`; then the escaped name itself.
+     */
+    internal fun nameFormatWord(name: String, plain: String): String =
+        if ('#' in name) "'" + TmuxNameParser.formatLiteral(name).replace("'", "'\\''") + "'" else plain
+
     /** `"=$NAME"`: exact-match target of [NAME_WORD]. */
     internal const val TARGET_WORD = "\"=\$NAME\""
     /** `"=$NAME:"`: exact-match pane target of [NAME_WORD] (its first window's active pane). */
@@ -473,9 +487,10 @@ object ClaudeConfig {
     /**
      * `cr-session`'s create (open, restore): the socket guard, the prelude and [createBody] over `$NAME` / `$CMD`,
      * detached, with no kill — what [buildTmuxRunCommand] sends for a detached fresh launch, over variables. A taken
-     * name makes it fail; the caller then reports EXISTS.
+     * name makes it fail; the caller then reports EXISTS. [name] as in [createBody].
      */
-    internal fun detachedCreateBody(): String = socketGuardHead() + "else " + optionsPreludeBody() + createBody() + "; fi"
+    internal fun detachedCreateBody(name: String = NAME_FORMAT_WORD): String =
+        socketGuardHead() + "else " + optionsPreludeBody() + createBody(name) + "; fi"
 
     /**
      * Kill a session of the name before creating it (the app's relaunch path, to avoid `-A` reattaching and sending
@@ -485,12 +500,12 @@ object ClaudeConfig {
     internal fun killExistingBody(target: String = TARGET_WORD): String = "tmux kill-session -t $target 2>/dev/null; "
 
     /**
-     * `new-session` of [name] (a shell word: `'name'` or [NAME_WORD]) and `send-keys` of [cmd] (`'cmd'` or [CMD_WORD])
-     * into its pane. [detached] for an exec channel (no TTY); [launchNonce] sets [LAUNCH_ENV] (V16). A taken name
+     * `new-session` of [name] (a shell word of the name escaped as a format: `'name'` or [NAME_FORMAT_WORD]) and
+     * `send-keys` of [cmd] (`'cmd'` or [CMD_WORD]) into its pane. [detached] for an exec channel (no TTY); [launchNonce] sets [LAUNCH_ENV] (V16). A taken name
      * makes `new-session` fail atomically.
      */
     internal fun createBody(
-        name: String = NAME_WORD,
+        name: String = NAME_FORMAT_WORD,
         cmd: String = CMD_WORD,
         detached: Boolean = true,
         launchNonce: String? = null,
@@ -529,8 +544,8 @@ object ClaudeConfig {
      * Null = keep [tabFolder].
      *
      * Why: a tab attached from the server's session list gets its folder from the tmux name, which carries only the
-     * last path segment, and a relative folder is resolved under `$HOME`. A session started in `/home/lucas` is named
-     * `…-lucas-…`, so its tab held `lucas`: every restart ran `cd 'lucas'`, which fails, and claude never started —
+     * last path segment, and a relative folder is resolved under `$HOME`. A session started in `/home/user` is named
+     * `…-user-…`, so its tab held `user`: every restart ran `cd 'user'`, which fails, and claude never started —
      * an account switch left a bare prompt (HA revize, 2026-12-05, twice). Only that failure is corrected: a relative
      * folder that resolves, `~`, `~/x` and absolute folders are left alone (claude's physical cwd could differ from
      * a symlinked folder the transcripts are keyed by). Only claude's own cwd counts: a bare shell sits wherever the
@@ -548,8 +563,8 @@ object ClaudeConfig {
 
     /**
      * The manifest's folder a relaunch should use instead of [tabFolder], or null (keep it): only when the tab holds a
-     * relative folder ([folderMayNeedHeal]) and the manifest an absolute one ending in that path — `lucas` and
-     * `/home/lucas`, `a/b` and `/srv/a/b`. The manifest is what drift relaunches from; the tab's relative folder came from the tmux name.
+     * relative folder ([folderMayNeedHeal]) and the manifest an absolute one ending in that path — `user` and
+     * `/home/user`, `a/b` and `/srv/a/b`. The manifest is what drift relaunches from; the tab's relative folder came from the tmux name.
      */
     fun folderFromManifest(tabFolder: String, manifestFolder: String?): String? {
         if (!folderMayNeedHeal(tabFolder) || manifestFolder == null || !manifestFolder.startsWith("/")) return null

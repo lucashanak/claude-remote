@@ -22,6 +22,11 @@ import com.clauderemote.session.service.ManifestCommands
 import com.clauderemote.session.service.PoolExecTransportManager
 import com.clauderemote.session.service.PooledRemoteExec
 import com.clauderemote.session.service.ServerBootstrap
+import com.clauderemote.session.service.crp.layer.CrpFirst
+import com.clauderemote.session.service.crp.layer.CrpOutcome
+import com.clauderemote.session.service.crp.layer.ProbeAnswers
+import com.clauderemote.session.service.crp.layer.TaggedExec
+import com.clauderemote.session.service.crp.layer.WriteFence
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -34,6 +39,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
@@ -310,6 +316,9 @@ class SessionOrchestrator(
             val tab = tabManager.getTab(sessionId) ?: return processed(false)
             crdEmitters.getOrPut(sessionId) { CrdEmitter(tab) }.output(text, processed)
         }
+
+        override suspend fun screen(sessionId: String): ScreenStateSnapshot? = screenReader?.invoke(sessionId)
+        override fun dialogKnown(sessionId: String): Boolean = claudeControl.dialogOpen(sessionId)
 
         override fun sshSettled(sessionId: String): Boolean =
             connectionRegistry.ssh(sessionId)?.let { it.isConnected && it.inputLanded() } == true && !connectionRegistry.isEtCarrier(sessionId) &&
@@ -1366,12 +1375,29 @@ class SessionOrchestrator(
             // Through the exec layer, SHORT: one flush is a one-off command, and the shipper must not open
             // a channel outside the per-server channel budget. The server with the most tabs carries it.
             execFlush = ::shipLogChunk,
+            crdFlush = ::logOverCrd,
+            holdMs = ::logHoldMs,
         ).also { it.start() }
+    }
+
+    /** The server that carries the log: the one with the most tabs. */
+    private fun logServer(): String? = tabManager.tabs.value.groupingBy { it.server.id }.eachCount().maxByOrNull { it.value }?.key
+
+    /** How long a piece of the log whose answer was lost may still run on [logServer]. */
+    internal fun logHoldMs(): Long = logServer()?.let { WriteFence.leftMs(it, TaggedExec.WRITES.getValue(TaggedExec.LOGSHIP)) } ?: 0L
+
+    /** How the pieces of one flush go over crd, all to the same server; null = crd does not take them now ([shipLogChunk] does). */
+    internal fun logOverCrd(): (suspend (cmd: String, bytes: ByteArray) -> Boolean)? {
+        val serverId = logServer()?.takeIf { connectionRegistry.cmdReady(it, TaggedExec.LOGSHIP) } ?: return null
+        return { cmd, bytes ->
+            val o = connectionRegistry.crpWriteOnly(serverId, tag = TaggedExec.LOGSHIP, cmd = cmd, stdin = bytes, totalMs = 10_000)
+            o is CrpOutcome.Done && o.result.exitStatus == 0
+        }
     }
 
     /** One flush of the log shipper: a SHORT exec on the server that carries the most tabs. False = it did not arrive (the shipper keeps its buffer). */
     internal suspend fun shipLogChunk(cmd: String, bytes: ByteArray): Boolean {
-        val serverId = tabManager.tabs.value.groupingBy { it.server.id }.eachCount().maxByOrNull { it.value }?.key
+        val serverId = logServer()
         return serverId != null &&
             connectionRegistry.execRun(serverId, cmd, bytes, totalMs = 10_000, kind = ExecKind.SHORT,
                 use = com.clauderemote.connection.ChannelUse(com.clauderemote.connection.ChannelMeter.LOGSHIP))?.exitStatus == 0
@@ -1594,7 +1620,7 @@ class SessionOrchestrator(
     /**
      * Opens a tab for a tmux session the server runs but no tab of this device shows (the server list, Velín, "connect
      * all"). Folder, mode, model, account and conversation come from the server's manifest entry, as for a parked tab
-     * ([adoptParked]). The name alone holds only the folder's last segment (`lucas` for /home/lucas: the in-place
+     * ([adoptParked]). The name alone holds only the folder's last segment (`user` for /home/user: the in-place
      * restart then cd'd into a folder that does not exist, HA revize 2026-12-05) and no conversation (the tab minted a
      * new UUID), and the next manifest push — incoming wins — wrote both guesses over the server's truth. No entry or
      * no answer = the name's guess, as before.
@@ -1636,13 +1662,25 @@ class SessionOrchestrator(
             list.firstOrNull { it.tmuxSessionName == tmuxName }?.takeIf { it.folder.isNotBlank() }
         manifestReads[server.id]?.takeIf { System.currentTimeMillis() - it.first < MANIFEST_READ_TTL_MS }?.second
             ?.let { cached -> find(cached)?.let { return it } }
-        return readServerSnapshot(server)?.sessions?.let(::find)
+        return readServerSnapshot(server, tmuxName)?.sessions?.let(::find)
     }
 
-    /** One fresh read of [server]'s manifest and tombstones (see [manifestEntryFor] for the route); null = no answer. */
-    private suspend fun readServerSnapshot(server: SshServer): com.clauderemote.session.service.ServerSnapshot? {
+    private fun parseSnapshot(raw: String): com.clauderemote.session.service.ServerSnapshot? =
+        com.clauderemote.session.service.SessionPersistenceService.parseServerSnapshot(raw, manifestJson)
+
+    /**
+     * One fresh read of [server]'s manifest and tombstones (see [manifestEntryFor] for the route); null = no answer. The read
+     * is shared ([manifestReads]), so an answer over crd counts only when it has [tmuxName] and every open tab of the server
+     * as a live entry; one that lacks any, or has its tombstone, is confirmed on Stage A.
+     */
+    private suspend fun readServerSnapshot(server: SshServer, tmuxName: String): com.clauderemote.session.service.ServerSnapshot? {
+        val wanted = tabManager.tabs.value.filter { it.server.id == server.id }.map { it.tmuxSessionName }.toSet() + tmuxName
+        fun live(raw: String): Boolean = parseSnapshot(raw)?.let { s ->
+            s.sessions.map { it.tmuxSessionName }.containsAll(wanted) && s.tombstoned.none { it in wanted }
+        } == true
         val raw = try {
-            connectionRegistry.execRead(server.id, ManifestCommands.serverSnapshot(), totalMs = 5_000)
+            connectionRegistry.execRead(server.id, ManifestCommands.serverSnapshot(), totalMs = 5_000, tag = TaggedExec.MANIFEST_READ,
+                crpNegative = ProbeAnswers(negative = { !live(it) }, positive = ::live))
                 ?: manifestFallbackRead(server)
         } catch (e: CancellationException) {
             throw e
@@ -1650,8 +1688,7 @@ class SessionOrchestrator(
             FileLogger.log(TAG, "manifest read on ${server.name} failed (${e.message})")
             null
         }
-        val snap = raw?.let { com.clauderemote.session.service.SessionPersistenceService.parseServerSnapshot(it, manifestJson) }
-            ?: return null
+        val snap = raw?.let(::parseSnapshot) ?: return null
         if (snap.sessions.isNotEmpty()) manifestReads[server.id] = System.currentTimeMillis() to snap.sessions
         return snap
     }
@@ -1673,7 +1710,7 @@ class SessionOrchestrator(
 
     /**
      * The launcher's prune of [candidates] — tabs of [server] its scans missed twice in a row. ONE read of the server's
-     * manifest and tombstones per call, as a poll (no wait for a slot, no handshake of its own: no exec transport or no
+     * manifest and tombstones per call, never over crd (it decides what is forgotten, so it has no tag), as a poll (no wait for a slot, no handshake of its own: no exec transport or no
      * room = nothing pruned this round). A tab drift is about to start again ([pendingSelfHeal]) is kept for
      * [SELF_HEAL_GRACE_MS] from the first time it was held; still missing after that, drift is not relaunching it (folder
      * gone, drift off) and it goes as before. Right before forgetting, the tab must still be there under the same name
@@ -2378,10 +2415,19 @@ class SessionOrchestrator(
         transportResolver.setConnectionLabel(sessionId, via, "crd")
     }
 
+    private fun inputTarget(session: ClaudeSession) = com.clauderemote.connection.ServerTransportPool.Target(session.id, session.tmuxSessionName)
+
+    /** For a terminal that takes another way than an SSH shell (whose connect does it itself): the tab's last shell delivers nothing any more. */
+    private suspend fun awaitOldInput(session: ClaudeSession) =
+        connectionRegistry.transportPool(session.server.id).awaitOldInput(inputTarget(session))
+
     /** The tab's terminal goes through crd, and no shell is built. False = SSH: crd is off, not ready, or the tab has just lost it. */
-    private fun attachOverCrd(session: ClaudeSession): Boolean {
+    private suspend fun attachOverCrd(session: ClaudeSession): Boolean {
+        val ready = connectionRegistry.crdTerminals?.ready(session.server.id) == true
+        if (ready) awaitOldInput(session)
         crdEmitters.remove(session.id) // the row may have changed since (the account)
         if (!crdTabs.attach(session.id)) return false
+        if (!ready) awaitOldInput(session) // crd came just now; the tab takes no input before it is ACTIVE
         labelCrd(session.id)
         FileLogger.log(TAG, "Terminal of ${session.id} goes through crd")
         return true
@@ -2425,6 +2471,7 @@ class SessionOrchestrator(
                     onConnectionLost = { onShellLost(session, emit) },
                     initialCols = terminalIO.effectiveSize(session.id).first,
                     initialRows = terminalIO.effectiveSize(session.id).second,
+                    into = inputTarget(session),
                 )
             }
         } catch (e: Exception) {
@@ -2770,8 +2817,8 @@ class SessionOrchestrator(
         // detached create, which must not exit their shell. A tmux client that ends with status 0 (a detach) is not covered.
         fun orExit(cmd: String) = "{ $cmd; } || exit 1"
         // A relaunch cds into the manifest's folder when the tab holds a relative one of the same last segment
-        // ([folderForRebuild]): the HA revize tab held `lucas`, and after the tmux death of 2026-12-08 this device
-        // created the session itself with `cd 'lucas'`, which failed and left a bare prompt.
+        // ([folderForRebuild]): the HA revize tab held `user`, and after the tmux death of 2026-12-08 this device
+        // created the session itself with `cd 'user'`, which failed and left a bare prompt.
         val rebuildFolder = if (decision is TmuxLaunchDecision.Rebuild) folderForRebuild(session) else session.folder
         val command = when (decision) {
             is TmuxLaunchDecision.ForgetClosedElsewhere -> return // unreachable: threw above
@@ -3023,6 +3070,7 @@ class SessionOrchestrator(
                                 onConnectionLost = { onShellLost(session, emit) },
                                 initialCols = terminalIO.effectiveSize(session.id).first,
                                 initialRows = terminalIO.effectiveSize(session.id).second,
+                                into = inputTarget(session),
                             )
                         }
                     } catch (e: Exception) {
@@ -3204,6 +3252,7 @@ class SessionOrchestrator(
             if (AttachExitDetector.sawAttachExit(text)) onAttachExited(session)
         }
 
+        awaitOldInput(session)
         val success = moshManager.connect(
             effectiveServer,
             startupCommand = tmuxCmd,
@@ -3385,6 +3434,7 @@ class SessionOrchestrator(
 
         val (cols, rows) = terminalIO.effectiveSize(session.id)
         val etManager = com.clauderemote.connection.EtManager()
+        awaitOldInput(session)
         val ok = etManager.connect(
             idpasskey = idpasskey,
             host = "127.0.0.1",
@@ -4082,16 +4132,17 @@ class SessionOrchestrator(
     internal val favorites = FavoriteSessionsStore(
         scope = reconnectScope,
         write = { serverId, name, add ->
-            val res = connectionRegistry.execRun(serverId, ManifestCommands.favoriteWrite(name, add), totalMs = 5_000)
+            val res = connectionRegistry.execRun(serverId, ManifestCommands.favoriteWrite(name, add), totalMs = 5_000, tag = TaggedExec.FAV_WRITE)
             if (res == null) FileLogger.log(TAG, "Priority write on $serverId: no transport")
             res?.let { ManifestCommands.parseFavoriteAck(it.stdout) }
         },
         move = { serverId, oldName, newName ->
-            val res = connectionRegistry.execRun(serverId, ManifestCommands.favoriteMove(oldName, newName), totalMs = 5_000)
+            val res = connectionRegistry.execRun(serverId, ManifestCommands.favoriteMove(oldName, newName), totalMs = 5_000, tag = TaggedExec.FAV_MOVE)
             if (res == null) FileLogger.log(TAG, "Priority move on $serverId: no transport")
             res?.let { ManifestCommands.parseFavoriteAck(it.stdout) }
         },
         storage = favoriteSessionsStorage,
+        awaitWrites = { serverId -> WriteFence.await(serverId, TaggedExec.WRITES.getValue(TaggedExec.FAV_WRITE)) },
     )
 
     /**
@@ -4170,7 +4221,10 @@ class SessionOrchestrator(
             return com.clauderemote.session.service.RenameOutcome.DONE
         }
         val outcome = persistence.renameTmuxSession(sessionId, from, newName, alias) { serverId, set -> favorites.afterRename(serverId, from, newName, set) }
-        if (tabManager.getTab(sessionId)?.tmuxSessionName != from) crdTabs.renamed(sessionId)
+        tabManager.getTab(sessionId)?.takeIf { it.tmuxSessionName != from }?.let {
+            crdTabs.renamed(sessionId)
+            connectionRegistry.ssh(sessionId)?.let { ssh -> if (ssh.into != null) ssh.into = inputTarget(it) }
+        }
         return outcome
     }
 
@@ -4373,6 +4427,114 @@ class SessionOrchestrator(
         else com.clauderemote.voice.conversation.TalkWords.refusal(why)
     }
 
+    // ── The voice assistant (cr-voice) ─────────────────────────────────────────────────────────────────────────
+
+    /** Test seam: replaces the exec of [voiceRun] ((request, stdin) -> stdout, null = no answer). */
+    internal var voiceExecForTest: (suspend (cmd: String, stdin: ByteArray) -> String?)? = null
+
+    /** Test seam of [voiceRun]: whether there is a connection to the server, null = look. */
+    internal var voiceTransportForTest: Boolean? = null
+
+    /** The server [voiceRun] asks now, null = none. */
+    fun voiceServerId(): String? = jarvisServer(tabManager.tabs.value, emptyList())?.id
+
+    /**
+     * One call of `cr-voice` on Jarvis' server. What was said goes on stdin, never in the exec request nor in the log. No
+     * answer may mean that it was done: every call carries an id, so it can be asked again. [background] = nobody waits for it:
+     * it gives way to what the user does, and opens no connection of its own, unless [mayConnect] and there is none at all
+     * (a full one is not "none": the call is skipped).
+     */
+    internal suspend fun voiceRun(
+        command: com.clauderemote.voice.assistant.VoiceCommand, background: Boolean = false, mayConnect: Boolean = false,
+    ): com.clauderemote.voice.assistant.VoiceExec {
+        val server = jarvisServer(tabManager.tabs.value, emptyList()) ?: return com.clauderemote.voice.assistant.VoiceExec.NoServer
+        val exec = com.clauderemote.session.service.StdinScript.EXEC
+        val stdin = com.clauderemote.session.service.StdinScript.stdin(command.script())
+        voiceExecForTest?.let { return com.clauderemote.voice.assistant.VoiceExec.Ran(it(exec, stdin)) }
+        val out = withContext(Dispatchers.IO) {
+            try {
+                val fresh = !background ||
+                    mayConnect && !(voiceTransportForTest ?: (connectionRegistry.pooledSession(server.id)?.isConnected == true))
+                SshSessionHelper.withSession(server, 5_000, allowFresh = fresh, periodic = background) { sess ->
+                    com.clauderemote.session.service.PooledRemoteExec(com.clauderemote.session.service.UngatedExecChannels { sess })
+                        .run(server.id, exec, stdin, totalMs = command.totalMs, paceStdin = com.clauderemote.session.service.Pace()).stdout
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                FileLogger.log(TAG, "$command on ${server.name} failed: ${e.javaClass.simpleName}")
+                null
+            }
+        }
+        return com.clauderemote.voice.assistant.VoiceExec.Ran(out)
+    }
+
+    /**
+     * The user's "Odeslat" of a dictated [text] for the session [tmuxName] of Jarvis' server: once, over the checked reply exec
+     * and only while Claude sits idle at an empty input, so never into a dialog. Never sent later. Jarvis' own session gets it as
+     * [sendVoiceToJarvis] does. [once] names the message on the server, so that two devices do not both type it.
+     */
+    internal suspend fun sendVoiceToSession(tmuxName: String, text: String, once: com.clauderemote.session.service.ReplyGuard.Once): com.clauderemote.voice.assistant.VoiceSendResult {
+        val tabs = pendingCloses.state.value.visibleOf(tabManager.tabs.value)
+        val server = jarvisServer(tabs, emptyList())
+        val tab = tabs.firstOrNull { it.tmuxSessionName == tmuxName && it.server.id == server?.id }
+            ?: return com.clauderemote.voice.assistant.VoiceSendResult.Refused("Session není v aplikaci otevřená, neposláno.")
+        if (tab.id == jarvisTabIdForWatch() || tmuxName == QuickAccess.JARVIS_TMUX_NAME) return sendVoiceToJarvis(text, once)
+        val typed = com.clauderemote.voice.assistant.VoiceText.forSession(text) ?: return VOICE_TOO_LONG
+        return sendVoiceTyped(tab.id, typed, "Session", once)
+    }
+
+    /** The same for Jarvis; he reads it marked as dictated, so it approves no proposal whatever it says. */
+    internal suspend fun sendVoiceToJarvis(text: String, once: com.clauderemote.session.service.ReplyGuard.Once): com.clauderemote.voice.assistant.VoiceSendResult {
+        val typed = com.clauderemote.voice.assistant.VoiceText.forJarvis(text) ?: return VOICE_TOO_LONG
+        val id = jarvisTabIdForWatch()
+            ?: return com.clauderemote.voice.assistant.VoiceSendResult.Refused("Jarvis není v aplikaci otevřený, neposláno.")
+        return jarvisAnswerLock.withLock { sendVoiceTyped(id, typed, "Jarvis", once) }
+    }
+
+    private val VOICE_TOO_LONG = com.clauderemote.voice.assistant.VoiceSendResult.Refused("Text je na odeslání moc dlouhý, neposláno.")
+
+    private suspend fun sendVoiceTyped(
+        id: String, typed: String, who: String, once: com.clauderemote.session.service.ReplyGuard.Once,
+    ): com.clauderemote.voice.assistant.VoiceSendResult {
+        val verdict = com.clauderemote.session.service.ReplyGuard.voiceCheck(
+            statusService.promptTokens.current(id), statusService.currentActivity(id), claudeControl.canDeliverNow(id),
+        )
+        val why = when (verdict) {
+            is com.clauderemote.session.service.ReplyGuard.Verdict.Refuse -> verdict.reason
+            // started = finished: a cut between the typing and the Enter would leave the text as a draft
+            is com.clauderemote.session.service.ReplyGuard.Verdict.Send -> withContext(kotlinx.coroutines.NonCancellable) {
+                claudeControl.sendCheckedReplyTimed(id, verdict.expect, typed, emptyInput = true, once = once).why
+            }
+        }
+        FileLogger.log(TAG, "Voice item (${typed.length} chars) to $id: ${why ?: "sent"}")
+        val refused = when (why) {
+            null -> return com.clauderemote.voice.assistant.VoiceSendResult.Sent
+            com.clauderemote.session.service.RefuseReason.MAYBE_SENT,
+            // another device, or this one before its data were lost, has typed it: how that ended nobody knows here
+            com.clauderemote.session.service.RefuseReason.ALREADY_ANSWERED -> return com.clauderemote.voice.assistant.VoiceSendResult.Unknown
+            com.clauderemote.session.service.RefuseReason.TYPED_NOT_SENT -> return com.clauderemote.voice.assistant.VoiceSendResult.Typed
+            com.clauderemote.session.service.RefuseReason.DRAFT_IN_INPUT -> "$who má ve vstupu rozepsaný text, neposláno."
+            com.clauderemote.session.service.RefuseReason.NO_INPUT_BOX -> "$who teď nemá na obrazovce prázdné pole pro zprávu, neposláno."
+            com.clauderemote.session.service.RefuseReason.NOT_CONNECTED -> "$who nemá spojení, neposláno."
+            com.clauderemote.session.service.RefuseReason.PROMPT_CHANGED -> "$who zrovna pracuje nebo čeká na odpověď, neposláno."
+            com.clauderemote.session.service.RefuseReason.OLD_INPUT -> "${why.message}. Neposláno."
+            else -> "Nejde ověřit, jestli $who může přijmout text, neposláno."
+        }
+        // A busy session or a full input may be the work of another device that has typed this very text. The script asks for the
+        // claim first and again before each refusal, after it has seen what it refuses for, so a DRAFT, STALE or NOHOOKS from it means
+        // that nobody had taken the claim. A refusal it had no part in says nothing about that; the others are asked for once more here.
+        val asked = verdict is com.clauderemote.session.service.ReplyGuard.Verdict.Send && why in SCRIPT_REFUSALS
+        val typedBefore = if (asked && !once.again) false else claudeControl.typedBefore(id, once)
+        if (typedBefore == true) return com.clauderemote.voice.assistant.VoiceSendResult.Unknown
+        return com.clauderemote.voice.assistant.VoiceSendResult.Refused(refused, draft = typedBefore == false)
+    }
+
+    private val SCRIPT_REFUSALS = setOf(
+        com.clauderemote.session.service.RefuseReason.DRAFT_IN_INPUT, com.clauderemote.session.service.RefuseReason.PROMPT_CHANGED,
+        com.clauderemote.session.service.RefuseReason.NO_HOOKS,
+    )
+
     /** Jarvis' tab can be reached now (the conversation mode's route check, every tick). */
     fun jarvisVoiceReachable(): Boolean = jarvisTabIdForWatch()?.let { claudeControl.canDeliverNow(it) } == true
 
@@ -4462,10 +4624,11 @@ class SessionOrchestrator(
     internal suspend fun readClosedRecords(server: SshServer, allowFresh: Boolean = true): ClosedRead =
         withContext(Dispatchers.IO) {
             try {
-                val out = SshSessionHelper.withSession(server, 5_000, allowFresh = allowFresh) { sess ->
-                    execReadWithWatchdog(sess, ManifestCommands.readClosed(RecentlyClosed.READ_LIMIT), totalMs = 10_000)
+                val cmd = ManifestCommands.readClosed(RecentlyClosed.READ_LIMIT)
+                val out = CrpFirst.read(server.id, tag = TaggedExec.CLOSED_LIST, cmd = cmd, totalMs = 10_000) { leftMs ->
+                    SshSessionHelper.withSession(server, 5_000, allowFresh = allowFresh) { sess -> execReadWithWatchdog(sess, cmd, totalMs = leftMs) }
                 }
-                com.clauderemote.session.service.ClosedRecords.parseRead(out)?.let { ClosedRead.Ok(it) } ?: ClosedRead.Unknown
+                out?.let { com.clauderemote.session.service.ClosedRecords.parseRead(it) }?.let { ClosedRead.Ok(it) } ?: ClosedRead.Unknown
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ExecUnavailable) {
@@ -4854,6 +5017,7 @@ class SessionOrchestrator(
         released = true
         crdTabs.releaseAll()
         val shells = connectionRegistry.allSsh().toList()
+        shells.forEach { it.announceEnd() }   // the new orchestrator's shells of these tabs wait for them
         // the native mosh / ET clients of its tabs too: each would stay attached to tmux as a stale client
         val natives = connectionRegistry.takeMoshAndEt()
         FileLogger.log(TAG, "Orchestrator replaced — stopping its loops and detaching ${shells.size} shell(s) and ${natives.size} mosh/ET client(s); tmux sessions stay")
@@ -4861,11 +5025,13 @@ class SessionOrchestrator(
         reconnectScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
             for (n in natives) try { n() } catch (e: Exception) { FileLogger.log(TAG, "Stopping a replaced mosh/ET client failed: ${e.message}") }
-            // typed just before the activity was recreated: the end of a big paste may still be on its way
-            kotlinx.coroutines.withTimeoutOrNull(RELEASE_LANDING_MS) {
-                while (shells.count { it.isConnected && !it.inputLanded() } > 0) kotlinx.coroutines.delay(100)
-            }
-            for (m in shells) try { m.disconnect() } catch (e: Exception) { FileLogger.log(TAG, "Detaching a replaced shell failed: ${e.message}") }
+            // typed just before the activity was recreated: the end of a big paste may still be on its way; the others go at once
+            shells.map { m ->
+                launch {
+                    kotlinx.coroutines.withTimeoutOrNull(RELEASE_LANDING_MS) { while (m.isConnected && !m.inputLanded()) kotlinx.coroutines.delay(100) }
+                    try { m.disconnect() } catch (e: Exception) { FileLogger.log(TAG, "Detaching a replaced shell failed: ${e.message}") }
+                }
+            }.joinAll()
             connectionRegistry.clearSsh()
             connectionRegistry.teardownAllTransports()
         }
@@ -4885,9 +5051,10 @@ class SessionOrchestrator(
 
     /** The slash commands of the server of [sessionId]: on the tab's own shell, and for a tab without one (crd) over the exec transport. */
     suspend fun fetchCommands(sessionId: String): List<SlashCommand> {
-        getConnection(sessionId)?.let { return CommandFetcher.fetchCommands(it) }
-        val serverId = connectionRegistry.serverIdOf(sessionId)?.takeIf { crdTabs.holds(sessionId) } ?: return CommandFetcher.getCachedOrFallback()
-        return CommandFetcher.fetchCommands { script -> connectionRegistry.execRead(serverId, script, totalMs = 15_000) }
+        val known = connectionRegistry.serverIdOf(sessionId)
+        getConnection(sessionId)?.let { return CommandFetcher.fetchCommands(it, known) }
+        val serverId = known?.takeIf { crdTabs.holds(sessionId) } ?: return CommandFetcher.getCachedOrFallback()
+        return CommandFetcher.fetchCommands(serverId) { script -> connectionRegistry.execRead(serverId, script, totalMs = CommandFetcher.FETCH_MS, tag = TaggedExec.CMDS_LIST) }
     }
 
     /**
@@ -4998,7 +5165,11 @@ class SessionOrchestrator(
         val probe = ClaudeConfig.paneFolderProbe(tab.tmuxSessionName, tab.folder)
         val override = folderProbeOverride
         val out = try {
-            if (override != null) override(probe) else connectionRegistry.execRead(tab.server.id, probe, totalMs = 5_000)
+            if (override != null) override(probe) else connectionRegistry.execRead(
+                tab.server.id, probe, totalMs = 5_000, tag = TaggedExec.PANE_PROBE,
+                // nothing = no claude under the pane, or no such pane where the daemon looks
+                crpNegative = ProbeAnswers(negative = { it.isBlank() }, positive = { it.startsWith("claude|") }),
+            )
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -5017,7 +5188,7 @@ class SessionOrchestrator(
     /**
      * The folder a relaunch of [session] (Rebuild) cds into: the server's manifest entry's absolute folder when the tab
      * holds a relative folder with the same last segment ([ClaudeConfig.folderFromManifest]), else the tab's folder. A
-     * tab attached from the server list before 1.0.594 holds the name's last segment (`lucas` for /home/lucas), and the
+     * tab attached from the server list before 1.0.594 holds the name's last segment (`user` for /home/user), and the
      * in-place restart heal ([folderForRestart]) needs a running claude, which a relaunch does not have. A corrected
      * folder goes into the tab and storage. No answer = the tab's folder.
      */

@@ -113,17 +113,47 @@ object TmuxNameParser {
      * Minting a name tmux will rename means the launching tab points at a
      * session that does not exist — every probe, attach and kill for it fails —
      * and the remote scan discovers the renamed session as an unknown one and
-     * opens a SECOND tab for it. That is the `nekrachni.plus` /
-     * `nekrachni_plus` duplicate. Substitute up front so what the client stores
+     * opens a SECOND tab for it. That is the `nordlicht.plus` /
+     * `nordlicht_plus` duplicate. Substitute up front so what the client stores
      * is what tmux will actually hold.
      */
     fun sanitize(tmuxName: String): String = tmuxName.replace('.', '_').replace(':', '_')
 
     /**
+     * [tmuxName] as an argument tmux expands as a FORMAT — the name of `new-session -s` and the new name of
+     * `rename-session` — so that tmux holds exactly [tmuxName]. Unescaped, tmux interprets a `#` in a folder's name or an
+     * alias instead of copying it; shell quoting does not help. A `#` is written `##`, except in a run
+     * of them right before `[`: tmux copies such a run as it stands (a style), so doubling would add to the name
+     * (measured on tmux 3.5a). Never for a target (`-t`), which tmux does not expand: there the name goes as it is.
+     * `ClaudeConfig.NAME_FORMAT_WORD` is the same rule for a name in a shell variable.
+     */
+    fun formatLiteral(tmuxName: String): String = HASH_RUN.replace(tmuxName) { it.value + it.value }
+
+    private val HASH_RUN = Regex("#+(?![#\\[])")
+
+    /**
      * D6-K: the prefix of every session the app names on the box called [serverName] — the one place it is spelled.
      * Sanitized like the names themselves, so `a.b` gives `claude-a_b-`, which is what tmux holds.
      */
-    fun prefixFor(serverName: String): String = sanitize("claude-$serverName-")
+    fun prefixFor(serverName: String): String = newName("claude-$serverName-")
+
+    /**
+     * A name the app makes up ([build], [prefixFor], the free name a restore offers): [sanitize], and `_` for a `#` that
+     * stands before a character of [FORMAT_AFTER_HASH]. The name goes into the manifest, and restore.sh gives it to tmux
+     * without [formatLiteral]: `C#Projects` came back as another session (`#P`), and drift restored the missing one again
+     * every tick. Any other `#` stays (`C#`, `a#b`). Not in [sanitize]: that one also normalizes stored names, and a
+     * session that is called so has to be found. The length does not change, so it may run after the folder is cut.
+     */
+    fun newName(name: String): String {
+        val s = sanitize(name)
+        return s.indices.joinToString("") { i -> if (s[i] == '#' && i + 1 < s.length && s[i + 1] in FORMAT_AFTER_HASH) "_" else s.substring(i, i + 1) }
+    }
+
+    /**
+     * What tmux takes together with a `#` before it instead of copying both (every ASCII character measured on tmux 3.5a:
+     * formats, their one-letter aliases, the escapes `##`, `#,`, `#}`). `golden/tmux-new-names.tsv` holds them one by one.
+     */
+    const val FORMAT_AFTER_HASH = "(#,{}DFHIPSTWh"
 
     /** The prefix of the box named `server` (the dev box): drift, `cr-session` and Jarvis know only this one. */
     const val DEFAULT_PREFIX = "claude-server-"
@@ -181,7 +211,7 @@ object TmuxNameParser {
         // every other case is cut as before, so the names of shorter aliases do not change
         val budget = (64 - prefix.length - suffix.length).let { if (it >= 1) it else FOLDER_MIN }
         val boundedFolder = if (budget < folderPart.length) folderPart.take(budget) else folderPart
-        return sanitize("${prefix}${boundedFolder}${suffix}")
+        return newName("${prefix}${boundedFolder}${suffix}")
     }
 
     data class Parsed(val folder: String, val isYolo: Boolean, val alias: String)

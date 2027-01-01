@@ -72,6 +72,9 @@ actual fun MicButton(
     // text the user has already moved on from.
     var lastEmitted by remember { mutableStateOf<String?>(null) }
     val sessionId = remember { AtomicInteger(0) }
+    val lease = remember { java.util.concurrent.atomic.AtomicReference<Microphone.Lease?>(null) }
+    // a dictation that ends before the next frame leaves [listening] as it was: the start itself has to run the release
+    var starts by remember { mutableStateOf(0) }
 
     fun dictationEmitter(): (String) -> Unit {
         val v = valueState.value
@@ -113,6 +116,13 @@ actual fun MicButton(
     }
 
     fun startListening() {
+        val mine = Microphone.shared.take(MicUser.CHAT)
+        if (mine == null) {
+            FileLogger.log("DesktopStt", "dictation not started, the microphone belongs to ${Microphone.shared.owner.value}")
+            return
+        }
+        lease.set(mine)
+        starts++
         val emit = dictationEmitter()
         val mySession = sessionId.incrementAndGet()
         // Callbacks come off OkHttp's reader thread and the silence timer;
@@ -152,6 +162,7 @@ actual fun MicButton(
 
     DisposableEffect(Unit) {
         onDispose {
+            lease.getAndSet(null)?.release()
             dictation?.stop()
             dictation = null
         }
@@ -167,7 +178,10 @@ actual fun MicButton(
     }
 
     val onListeningChangeState = rememberUpdatedState(onListeningChange)
-    LaunchedEffect(listening) { onListeningChangeState.value(listening) }
+    LaunchedEffect(listening, starts) {
+        if (!listening) lease.getAndSet(null)?.release()
+        onListeningChangeState.value(listening)
+    }
 
     // Hands-free start. The desktop wake word is a no-op today, so this never
     // fires yet; it is here so the contract holds if one ever lands.

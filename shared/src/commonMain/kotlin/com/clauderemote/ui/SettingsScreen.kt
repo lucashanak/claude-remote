@@ -483,6 +483,10 @@ fun SettingsScreen(
                 DesktopVoiceCard(settings)
             }
 
+            // ── Voice assistant ─────────────────────────────────────────────
+            SectionHeader("Hlasový asistent")
+            VoiceAssistantCard(settings)
+
             // ── Jarvis ──────────────────────────────────────────────────────
             if (jarvisAccounts != null) {
                 SectionHeader("Jarvis")
@@ -654,6 +658,26 @@ private fun SettingsRow(
 }
 
 // ── Settings switch ────────────────────────────────────────────────────────────
+
+/** On this device only; the server's own switch is `~/.claude-remote/voice.off`. */
+@Composable
+private fun VoiceAssistantCard(settings: AppSettings) = CRCard {
+    val c = CRTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        var on by remember { mutableStateOf(settings.voiceAssistantEnabled) }
+        fun moved() = com.clauderemote.storage.VoiceButtonScreen.entries.any { settings.voiceButtonPlace(it) != null }
+        var moved by remember { mutableStateOf(moved()) }
+        SettingsSwitch(label = "Tlačítko na diktování", checked = on, onCheckedChange = { on = it; settings.voiceAssistantEnabled = it })
+        Text(
+            "Ťuknutím diktuješ poznámku, úkol, připomínku nebo zprávu pro session. Podržením mluvíš s Jarvisem. Tažením tlačítko přesuneš.",
+            style = CRType.bodyDim, color = c.textDim,
+        )
+        VoiceAction(
+            if (moved) "Vrátit tlačítko na místo" else "Tlačítko je na svém místě", { settings.resetVoiceButtonPlaces(); moved = moved() },
+            Modifier.fillMaxWidth(), VoiceButtonStyle.OUTLINED, enabled = on && moved,
+        )
+    }
+}
 
 @Composable
 private fun SettingsSwitch(

@@ -4,7 +4,7 @@
 running `crd --stdio` (the shim), which relays CRP/1 frames to the daemon's unix socket. It replaces the notify
 watcher (`tail -F`) and streamd with durable, resumable streams (B1a) and runs the app's tagged one-off commands
 (`rpc exec`, B1b) and, since 0.3.0, delivers whole chat messages and Escape (`in.once`, B6). Since 0.4.0 it
-carries terminals (`term.pty`, B7); the durable input is a later stage. The normative spec is B0 revision 2 (`.omc/research/relay-design/stage-b/B0-spec.md`, kept outside
+carries terminals (`term.pty`, B7), since 0.5.0 the app's small commands (`rpc.cmd`, B7); the durable input is a later stage. The normative spec is B0 revision 2 (`.omc/research/relay-design/stage-b/B0-spec.md`, kept outside
 the repo); the golden vectors in `protocol/crp/golden/` are the source of truth for the wire format since B1a.
 
 **On the dev box crd runs since 2026-12-10 (0.2.2 since 2026-12-16), installed under supervision;** the app's commands go through it,
@@ -148,7 +148,7 @@ start of the daemon:
   the next piece after the end of the terminal goes by the normal cap again.
 
 **The client's writer (`CrpWriter`, B7).** The other direction has classes too: HELLO, BYE, PING, PONG and STATE, then
-the short frames (SUB, UNSUB, ACK, IN, an RPC of at most 16 KiB), then an RPC over 16 KiB (a stdin). First come, first served
+the short frames (SUB, UNSUB, ACK, IN, an RPC of at most 16 KiB without a stdin), then an RPC with a stdin of any size or over 16 KiB. First come, first served
 within a class, so the SUB/UNSUB/ACK of a stream and the INs keep their order; two RPCs sent at once have none. A frame that
 started is finished first. The oldest waiting frame of a class lets at most 8 others pass (9 when a lower class is due too) and is then next.
 A BYE ends the write side: once it is queued, no other frame starts. Each waiting or later one is refused as "not sent", never
@@ -208,7 +208,11 @@ build; `crd version` from `crd/VERSION`.
 Does (B6, 0.3.0): `in.once` ("in.once" below).
 
 Does (B7, 0.4.0): `term.pty` ("term.pty" below), offered in WELCOME; the app uses it only where `crd-term` is on
-(`docs/connection.md` "Terminals over crd"). `rpc exec` refuses the tag `logship`: the app never sends it and it has no template.
+(`docs/connection.md` "Terminals over crd").
+
+Does (B7, 0.5.0): `rpc.cmd`, the app's small commands over `rpc exec` ("rpc.cmd" below), offered in WELCOME whenever
+`rpc.exec` is; the app uses it only where `crd-cmd` is on. And `term.see`, offered together with `term.pty`: a key goes in
+only while the screen still shows what the user saw ("What the user saw" under "term.pty"); the same version takes moves of the mouse.
 
 Does not: the durable `in` and attaches the daemon holds without a client (B3); the Kotlin client, the release job and the
 Settings action that installs (B2). crd never offers `term` or `in`; a frame that needs them is `BYE E_PROTO`, and so
@@ -366,7 +370,8 @@ B1a:
 - Vector 01 (round 2): its login junk names `192.0.2.1` (RFC 5737) instead of a LAN address.
 
 B7 (`term.pty` in place of `term`):
-- §6.2: the tag `logship` is refused before the scan (`E_DENIED`, `tag:logship`).
+- §6.2 (0.5.0): the tag `logship` belongs to `rpc.cmd`; without that feature it is refused (`E_DENIED`, `tag:logship`),
+  as 0.4.0 refused it always. The tags of `rpc.cmd` have smaller limits, and the four that write need a template and `exp`.
 - §5: input is not durable and is not replayed after a reconnect; each `TIN` gets its own result, and one that is not applied stops the
   next ones. Its position is `gen`/`n` and the output's is `gen`/`o`, not `tseq`. An attach ends with its connection.
 - §6.5: `attach-session` runs with `-T sync` and `-E`, a SIGWINCH goes to crd's own tmux client only, and input goes in by
@@ -422,8 +427,9 @@ the app stays on the exec channel for its commands. The start-up reap (below) ru
 left behind ends without a working login shell.
 
 **Order of checks** (each refusal is `RPCRES{ok:false, code:"E_DENIED", rule}`, nothing starts): `m` other than
-`exec` (`rule=m:<m>`), header canonical > 32 KiB or stdin blob > 256 KiB (`size`), NUL in `cmd` (`nul`), then
-`deny_scan(tag, cmd)`. `deny_scan` is an exact port of `protocol/crp/golden/gen.py` (vectors 19–23, 38, 39 and a
+`exec` (`rule=m:<m>`), header canonical > 32 KiB or stdin blob > 256 KiB (`size`), NUL in `cmd` (`nul`), a tag of
+`rpc.cmd` on a connection without it (`tag:<tag>`), `deny_scan(tag, cmd)`, then the tag's own rules: `stdin`, `template`,
+`exp` ("rpc.cmd" below). `deny_scan` is an exact port of `protocol/crp/golden/gen.py` (vectors 19–23, 38, 39 and a
 differential test against gen.py itself): no rule of its own, no "improvement" — a change goes into gen.py first
 and reaches Go and Kotlin through the vectors. A running `id` sent again is a protocol error (`BYE E_PROTO`); `ms` is
 clipped to 1…120 000 (log `rpc-ms-clipped`), never refused.
@@ -507,9 +513,9 @@ without a signal; a file of another version or unreadable is moved to `children.
 only reads the file (a bad one is a warning, never moved).
 
 **Limits.** 6 running per connection, 16 per host, and none while the cgroup's `pids.current` is above 192 (75 % of
-`TasksMax=256`, which also holds ~50 B3 attaches and Go's threads): `E_BUSY`, no `rc`. stdout over 8 MiB:
-`E_OUTPUT` with the child's `rc` (read on and dropped until the child ends or `ms`). Buffered stdout of all running
-rpcs over 32 MiB: the rpc whose next piece would pass it gets `E_BUSY` and its group ends. `ms` passed: `E_TIMEOUT`,
+`TasksMax=256`, which also holds ~50 B3 attaches and Go's threads): `E_BUSY`, no `rc`. stdout over 8 MiB (128 KiB for
+the tags of `rpc.cmd`): `E_OUTPUT` with the child's `rc` (read on and dropped until the child ends or `ms`). Buffered stdout of all running
+rpcs over 32 MiB: the rpc whose next piece would pass it gets `E_BUSY` (a tag of `rpc.cmd`: `E_OUTPUT` with `rc`) and its group ends. `ms` passed: `E_TIMEOUT`,
 `rc:-1`. A result is cut into `RPCPART` pieces of 48 KiB, the last one rides on `RPCRES`; empty stdout = `RPCRES`
 without a blob.
 
@@ -517,6 +523,9 @@ without a blob.
 E_SHUTDOWN`/`E_OFF`; the rpcs that were running get no `RPCRES`. An `RPC` whose checks were still running when the
 stop (or the end of its connection) came starts nothing: the admission checks again under the lock that admits the
 job. `crd.off` removed: rpc runs again.
+
+The slot, on the host and on the connection, is free before the final `RPCRES` goes out: a client may send the next rpc as soon as it
+has the answer.
 
 **Log and stats.** One line per rpc, without its output: `ev=rpc conn id tag cmd=<first 8 hex of sha256> rc ms rule`.
 Stats: `rpc` (count), `rpc_p50_ms`, `rpc_p90_ms` (last 256), `denied`, `pids` (−1 when unknown, always in test mode),
@@ -526,6 +535,36 @@ daemon counts as unhealthy when the rpc heartbeat (1 s) stalls.
 **Probe.** `crd probe -rpc-every 15s` sends the soak's mix (vector 39's `reconcile`, `health`, `git.status`,
 `probe.has-session`, byte for byte; goldentest checks it) every interval and prints `rpc <tag> rc=… ms=… parts=…` or
 `rpcerr <tag> <code> <rule>`; `-rpc tag=cmd` replaces the mix (tests on the host use only synthetic commands).
+
+**Reconnect on a new SSH connection** (client side only). The app's backoff after a lost connection ends early when the
+exec transport under it was replaced: one attempt per new transport, within the client's cap of 6 attempts in 10 min. The
+waits the daemon asks for (`retryMs` of BUSY and SHUTDOWN, `superseded`) are kept whole (`docs/connection.md`, "Coming back
+sooner").
+
+**rpc.cmd (B7, 0.5.0).** The app's small commands: eleven reads and four writes. The table of the tags and the templates
+are in gen.py (`TAG_RULES`, `RPC_TEMPLATES`, vectors 65–69) and in `rpc/template.go`.
+
+| Tags | stdin | stdout | template, `exp` | needs `rpc.cmd` |
+|---|---|---|---|---|
+| the seven of B1b and `flags` | 256 KiB | 8 MiB | no | no |
+| `manifest.read close.state closed.list sess.list pane.probe dir.list cmds.list history.list accounts.list omc.status claudemd.read` | none | 128 KiB | no | yes |
+| `fav.write fav.move` | none | 128 KiB | yes | yes |
+| `claudemd.save` | 32 KiB | 128 KiB | yes | yes |
+| `logship` | 16 KiB | 128 KiB | yes | yes |
+
+- A write runs only when every byte of it, outside the holes, is its template's. Whoever changes a builder in the app
+  changes the template with it; an app and a crd that differ end in `E_DENIED template`, and the app uses its exec channel.
+- `exp` is a time on the daemon's clock in ms, required for the writes, at most 20 s ahead (`E_DENIED exp`); other tags
+  may carry it and it is not read. Once it has passed the answer is `E_EXPIRED`: nothing was started. It is compared
+  under the lock that admits the job, after the check for a stop and before the limits.
+- An admitted write ends at the earlier of `ms` and `exp`, counted from its admission: the time until its process starts
+  counts too, and with nothing left it does not start (`E_EXPIRED`). Behind `exp` runs at most the ending of its group
+  (TERM, 1 s, KILL), and the answer is `E_TIMEOUT`: it may have written. The files it writes are replaced by a rename, so a
+  killed write leaves the old one whole; `logship` appends, its last line can be cut, and `claudemd.save` can
+  leave one `CLAUDE.md.XXXXXX` behind.
+- `E_BUSY` means for these tags that nothing was started. When the host's buffer is full once the command runs they get
+  `E_OUTPUT`.
+- A daemon that dies by SIGKILL leaves the running command without its limits until the next start reaps it.
 
 **Closes without BYE** (normative, dodatek 2 KH-1). A connection ends without a BYE in exactly these cases, and the
 client treats them as a lost link (`hung`/EOF → reconnect with `resume`):
@@ -578,8 +617,10 @@ From step 5 on every failure is `unknown`. No step starts later than 7.5 s after
 screen without white space because a narrow pane wraps it; a numbered option; the count of hidden rows (`↑ 23 mor…`); the top
 edge of a panel (`▔▔▔`, `/model` and `/help`). An answer of Claude that ends in a numbered list is therefore `E_DIALOG` too in a
 pane too low to show the box; either way nothing is typed. With the box: options or hidden rows under a rule, or the line of a
-dialog put aside ("You can answer in a moment", "Send or clear your message to answer"). That line counts only whole, or cut
+dialog put aside ("You can answer in a moment", "Send or clear your message to answer", "Claude has a question for you…" of a plan). That line counts only whole, or cut
 with `…`, and at most 3 rows of notices above the box. An answer that starts with the same words is no dialog.
+A long name of the session covers the upper rule of the box: that row right above the box, ending in " ─" in the colour of the lower
+rule, is its rule (`coveredRule`, the same rule as `InputBoxAwk.kt` and `jarvismail`).
 
 **One writer a session.** A plan takes the session's turn before it looks at the pane and keeps it to its end, with the 300 ms
 behind an Escape; a terminal (`term.pty`) that types there takes the same turn. The turn belongs to the session, not to its
@@ -613,13 +654,19 @@ it; its running one ends normally.
 
 **After a Claude update** record its screens again and add them to `testdata/screens`: a changed box or dialog
 is refused (`E_NO_PROMPT`), a changed hint line of a dialog without a box too, but the line above the box while a dialog waits
-("You can answer in a moment") is known only by its exact words. Record narrow panes too (24x10, 15x30, 10x40, 10x5).
+("You can answer in a moment", "Claude has a question for you…" for a plan) is known only by its exact words. Record narrow panes too (24x10, 15x30, 10x40, 10x5).
+`term.see` knows the box by its first column only: put each new screen into the list of `tmuxgate/box_test.go` and of the app's
+`ClaudeInputBoxTest`, or on the list of those with the box. When Claude changes that column the app no longer finds the box and the
+protection is gone without a word. The same goes for the sign on the option of a dialog (`termDialog`, `ClaudeInputBox.seen`, `dialogs` in
+both tests). A new top edge of the dialogs makes every dialog a `"part"`: answers go in, one at a time. The last option is taken for the one
+with the user's own words, and the first "Yes" of a permission (digits in column 3) for the one Tab amends; when either changes, a sum
+that moves refuses answers, and a sum that leaves out a real option does not tell two dialogs apart (`expect.screens` of vector 70).
 
 ## term.pty
 
 A tab's terminal over crd (B7): `SUB{st:"term.pty"}` starts a tmux client on a PTY of the daemon, its output comes in `TOUT`,
 keys go up in `TIN` and every one gets its result in `TINACK`. The frames and the rules of the wire (the image lock, the
-stop behind a hole, the order of the results) are in `daemon/term.go`, in `gen.py` and in vectors 51 to 64. What follows is
+stop behind a hole, the order of the results) are in `daemon/term.go`, in `gen.py` and in vectors 51 to 64, 70 and 71. What follows is
 what the daemon does with tmux. Off without the rest of crd: `touch ~/.claude-remote/crd-term.off`.
 
 **The client.** `tmux -N -T sync -S <socket> attach-session -E -t $N` (the id the name had when it was looked up), typed in `tmuxgate/term.go`. It takes a server of
@@ -627,7 +674,8 @@ version 3.5a with `detach-on-destroy on`, and a session whose panes have `allow-
 write the end of an image itself. The watch asks for all terminals once a second in one tmux process. A client that is on another
 session than at its start ends (`detached external`, `gone ended`, `gone server-changed`); no answer from tmux proves nothing.
 `~/.claude-remote/clients/<marker>` names the device's client, as over SSH: the next one of the device detaches it, if it is on
-the same session. The file is never read or written through a link.
+the same session; when tmux does not answer three times, the old client stays and the log says `term-marker`. The file is never read
+or written through a link.
 Before `TSTATE attached` tmux is asked twice (the session, the clients), each at most 2 s, so on a starved box it may take
 seconds (4.3 s was the most measured, load about 100); the first image then has 2 s, else `refused E_TERM_IMAGE`.
 
@@ -648,9 +696,64 @@ input switched off. The write itself asks the last of these again in the same co
 between. In copy-mode the key ends copy-mode and is refused (`E_TERM_SCROLL`), as on SSH, where it would be lost. A write without
 an answer is `unknown`, never repeated.
 
+**What the user saw (`term.see`, vectors 70 and 71).** A dialog comes as ordinary output, which locks nothing, and Claude's dialogs
+take a digit without an Enter: one typed into the box, into a shell or for the dialog before could answer a dialog the user had not
+seen. `TIN.see` on a `k` or `p` says what the client's display showed; `Gate.TermWrite` then asks for it in the very `if-shell` that writes:
+- `"box"`: Claude's input box (`termBox`). `"none"`: neither the box nor a dialog, so no option of a dialog has the sign (`termDialog`).
+  `"dialog"`: the very dialog of the display, all of it. `TIN.sum` is the SHA-256 of its rows from the top edge (a rule at the first column, or
+  `▔▔▔`) down to its last option, so also of a long script, a diff and the options. Right before the write crd reads the screen, takes the same sum
+  (`tmuxgate.DialogSum`; `ClaudeInputBox.seen` in the app; `expect.screens` of vector 70 are the screens both must agree on) and refuses
+  any other. The signs of ASCII, the letters and the digits count; frames, emoji and marks of their own do not, as an emulator may draw
+  them otherwise. A letter and the marks behind it (NFD, as macOS writes names of files) count as the one letter Unicode has for them: an emulator
+  draws that one, tmux holds the others. The table of these letters (`tmuxgate/marks.go`) is written by `protocol/crp/golden/gen.py`, and `--check`
+  compares it. A mark of U+0300 to U+036F that is left behind a letter outside ASCII counts by itself. Not in it is what the user changes himself: the pointer, the check boxes, the last option with all below it (in a question and a plan it
+  holds his own words), and what Tab lets him add behind the first "Yes" of a permission.
+- `"part"`: a dialog whose top edge is out of sight. Its `sum` is of the rows from the top of the screen down to the last option, and crd wants the
+  same part on its screen. Two dialogs that differ only out of sight are the same to it (Known limits), so the app lets one digit or Enter into
+  such a part and then none until the part changes by itself (not because the display got another size) or 1 s passes without a key.
+- Nothing to tell a dialog by (no `sum`) = nothing goes in. A key without `see` is never the way out: the app sends no answer without it.
+- `TIN.saw` is the second bar, for what is drawn between that look and the write: rows of the same dialog without its last option,
+  as words of ASCII letters and digits, at most 1024 B and 16 rows (tmux gives up a longer format). Every one must be on the screen.
+  Letters that tmux holds apart from their marks make the rows longer than the client sent them: crd then asks for the lowest ones, as many as fit.
+  Only such words get into the format, never a character tmux would take for a command.
+- The sign of the box is a first column of `❯` or `!` and a no-break space, or the line over a clipped box. Only the box has it: a message in
+  the history has a plain space, an option of a dialog is indented. A dialog put aside above the box leaves the box, which has the keys.
+- The text is loaded before the question (`load-buffer … ; if-shell …`), for every write: tmux waits for stdin there, and behind the
+  question the pane would go on drawing.
+- Something else on the screen: looked for twice more, 40 ms apart, each time behind the whole check and `exp` (a redraw may take the box away for a moment). Then
+  not one byte goes in and every input of the batch is `refused E_TERM_SEEN`, the lowest of the reasons. Only inputs with the same `see`
+  share a batch, and one for a dialog goes alone: the second of two "1" may be meant for the dialog the first has just answered. An input of several batches is asked about before each; gone behind the first one it is `unknown E_IN_PARTIAL`.
+- `see` of a paste is that of its first piece. It is not looked at for Ctrl-C alone. Any other value, or `see` on `m` or `r`, is a
+  violation. Without `see` nothing is asked.
+- The cost is within the noise of a key (no process more, about 0.15 ms of the tmux server). An answer to a dialog costs one more
+  `capture-pane`.
+- Measured before `sum` came (Claude 2.1.358): the second of two "1" for a dialog approved the next one when that differed only in rows
+  nobody compared (another edit of the same file, a script with another first row), as the rows of the first stood in the history.
+
+**What answers a dialog.** Every key the app can send (the 344 of `term/testdata/keys.tsv` and printable ASCII; the plan 256, the check boxes 289) was
+pressed on the first option of each kind of dialog, and nearly as many on the last one, with Claude 2.1.358 against a false API. What approves is what the app sends only with
+`see` (`CrpTermRun.answers`), also behind the mode button, "y" and Enter of the bar (`sendClaudeCommand`), in the palette, in a command typed key by key
+(`/compact`) and with the code of a login:
+
+| Key | Bash | Edit | Plan | Question | Check boxes |
+|---|---|---|---|---|---|
+| Enter, Ctrl+Enter (`ESC[13;5u`) | takes the option | takes the option | takes the option | takes the option | ticks |
+| Digit, also of full width (`１`) | 1 to 3 approve, 4 = No | 1 and 2 approve, 3 = No | 1 and 2 approve, 3 = own words | 1 and 2 answer, 3 = own words | ticks |
+| Shift+Tab (`ESC[Z`) | opens own words | **approves, and accepts all later edits** | **approves** | nothing | moves |
+| Digit on an option with own words | text | text | text | text | text |
+| Enter there | No, with the words | No, with the words | not approved, with the words | answers with the words | goes on to "Submit" |
+| Shift+Tab there | text field | text field | **approves** | nothing | moves |
+| Escape, Ctrl+C, Alt and a character | nothing is approved, the dialog may close | the same | the same | the same | the same |
+| Arrows, Page Up/Down, Home, End, F1 to F12, Tab, Ctrl and a letter, Ctrl+J, Alt+Enter, a letter, a paste | not approved; may move the pointer, open own words or put the dialog aside | the same | the same | the same | the same |
+
+Shift+Enter would answer too, but no form of it is in the table of keys, so the app refuses it. A digit inside of an escape sequence (`ESC[6~`) is no digit.
+A click on an option can answer as well, see Known limits.
+
 **Paste, mouse, replies.** A paste goes in whole, with the bracket marks inside it removed. Mouse events are written into the PTY
 (tmux has to find the pane), only the left button and the wheel, only over a pane, and only while the mouse bindings are the ones
-tmux 3.5a starts with (`term/testdata/mouse-3.5a.txt`): others could run anything. A reply of the emulator is let through once,
+tmux 3.5a starts with (`term/testdata/mouse-3.5a.txt`): others could run anything. A move with no button (35, or the 3 JediTerm
+sends, written as 35) goes only over the active pane, when its program asks for every move (`mouse_all_flag`), without modifiers;
+elsewhere it is refused, which stops nothing. A reply of the emulator is let through once,
 for a question tmux asked within the last 2 s.
 
 **Whose size.** `quiet` (a client that only comes back) starts with `ignore-size` and touches neither the window nor the marker until
@@ -665,12 +768,43 @@ PTY, so also when crd is killed.
 In the test mode only, `CRD_TEST_TERM_PANIC=<reader|parser|writer|watcher>:<sid>` makes one.
 
 **Stats.** Sums only, never a time or a length of a single key: `term` (open now), `term_opened`, `term_drops`, `term_backups`,
-`term_halts`, `term_applied`, `term_refused`, `term_unknown`, `term_codes`. The daemon sets `RLIMIT_CORE` to 0 at its start.
+`term_halts`, `term_applied`, `term_refused`, `term_unknown`, `term_codes`, `term_refused_kinds`
+(keys, pastes, mouse, replies). The daemon sets `RLIMIT_CORE` to 0 at its start.
 It does not use `PR_SET_DUMPABLE`: that hides `/proc/<pid>/exe`, which the installer reads.
 
 **Known limits.**
 - A key outside the table is refused `E_IN_UNSUPPORTED`, and the input behind it stops until the next image. The table has F1 to F12
   alone, not with a modifier, and neither `ESC[27;5;99~` nor the arrows with Shift+Alt (`;4`) or all three (`;8`): the app must not send them.
+- `term.see` does not close the last step: a dialog Claude has written and tmux has not read yet (measured: up to 16 ms), or a key Claude
+  has not read yet. Claude also switches what the keys do before it draws, and only Claude can close that: a "1" typed into the box
+  (`see` = `"box"`) in a race with a dialog approved it in 2 of 48 tries, 40 were refused; it had arrived 0.04 and 0.12 s before the first
+  frame with the dialog (a frame every 30 ms). Without `see` 10 of 15 did, and aimed right around the drawing 0 of 84. Dialogs the same to
+  the letter are one, also those that differ only in what Claude cuts off ("↑ 3 more lines"), in signs the sum leaves out, in the last option, or in
+  what is out of sight above a `"part"`. For that last one the app's rule of one answer holds only for its own keys: when another device
+  answers A, a key pressed here for A goes into a B with the same lower part (measured with two scripts of 60 rows on 20 rows). And a copy of the box in the first column (`cat` of a recorded screen)
+  counts as the box. Over SSH nothing of this can be asked: a live digit may answer a dialog that came up to about 0.15 s behind it.
+- Very fast typing (50 to 120 characters a second) over a link that takes 300 ms there and back can lose a part of a text: what is on its way when
+  crd draws a new image is refused (`E_TERM_LOCKED`). The app says so ("Neodesláno"), the text stays in the box unsent, nothing comes twice.
+  Measured in 6 of 66 texts of 365 characters, with crd 0.4.0 in 4 of 48; on a fast link never.
+- A click is not bound to what the user saw: `see` on `m` is a violation. Measured: two clicks on the first option of a Bash, Edit, plan or question
+  dialog approve it (the first one may do nothing), and so does one click on the second option behind another click. A click aimed at A that comes when B
+  has just taken its place can approve B. Measured with a client of its own against the real crd: 3 to 6 clicks on the first option, 0.5 and 0.8 s apart,
+  approved the next script as well, which nobody had seen, in 18 of 18 tries; 0.2 s apart in 0 of 9. Through the app it is not measured.
+- The app's rule against a second answer (`CrpTermLink.again`) knows only its own keys and 1 s without one. A display that gets another size in that second
+  keeps the rule also when a really new dialog comes: its first answer is then refused, and told. A second Enter or Ctrl+Enter within 1 s for a dialog the
+  same to the letter is refused, so two equal questions, or an option with a check box ticked and unticked by Enter, want a second between
+  them, or another key. Digits are not held back so when all of the dialog is on the display. The rule does not outlive the connection: behind a new image
+  (a reconnect, a renew) the next answer goes in at once, also into a part of a dialog that looks the same.
+- What comes without `see` goes in whatever the screen shows. Of keys the app sends only such as approve nothing: an Escape or an arrow from outside the
+  terminal and Ctrl-C. The replies of the emulator and the mouse (above) come without it too. "Submit" of a question with check boxes has no number, so such a screen counts as `"none"`.
+- Letters and their marks: a Korean syllable in parts and a sign with a mark (`≠` in two) are not joined, and a terminal
+  that draws one sign of them is told the screen has changed. Nothing is approved then; the dialog card of the chat still answers.
+  So it is when the lowest row of a dialog alone has more than 1024 B of words as tmux holds it; that takes a terminal of several hundred columns.
+- The screen of the Android terminal, as the app reads it, has a wide letter twice (`人` as `人人`), and tmux has it once. So a dialog with Chinese or Japanese in it most likely
+  takes no "1" and no Enter from a phone over crd: they are refused, and nothing is approved. This is computed from the emulator in a test, not
+  tried on a phone, and the phone has no terminal over crd yet.
+- The last option of a permission that says "No, and tell Claude what to do differently" with nothing below it in sight counts as no text field (the permission of a page
+  says the same and has none): of two digits typed there within 1 s the second is refused until the first one is on the display.
 - tmux does not tell whether a menu, a popup or its prompt is open on a client. Keys then still go into the pane.
 - With `extended-keys on` in a program, Alt and a character may be coded otherwise than tmux itself would.
 - Core dumps piped to a program (`core_pattern` with `|`) are not stopped by the limit 0.

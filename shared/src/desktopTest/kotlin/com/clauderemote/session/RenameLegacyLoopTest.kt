@@ -13,7 +13,9 @@ import com.clauderemote.storage.ServerStorage
 import com.clauderemote.storage.SessionStorage
 import com.clauderemote.testsupport.safeDeleteTree
 import com.clauderemote.util.FileLogger
+import com.clauderemote.testsupport.SteppedTime
 import com.jcraft.jsch.FakeSession
+import kotlinx.coroutines.CoroutineScope
 import com.jcraft.jsch.LocalExecChannel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -72,6 +74,22 @@ class RenameLegacyLoopTest {
         }
     }
 
+    /** The `delay`s of [o]'s persistence service (the per-tab loop) run on the returned hand-moved time from now on. */
+    private fun steppedTimeOf(o: SessionOrchestrator): SteppedTime {
+        val time = SteppedTime()
+        val f = o.persistence.javaClass.getDeclaredField("scope").also { it.isAccessible = true }
+        f.set(o.persistence, CoroutineScope((f.get(o.persistence) as CoroutineScope).coroutineContext + time))
+        return time
+    }
+
+    /** The loop's 15 s pass: its wait ends, and what it keeps of the server's list (12 s, on the wall clock) is as much older. */
+    private fun nextTick(o: SessionOrchestrator, time: SteppedTime) {
+        val cache = o.persistence.javaClass.getDeclaredField("sessionsJsonCache").also { it.isAccessible = true }.get(o.persistence) as Map<*, *>
+        assertTrue(cache.isNotEmpty(), "the tick before asked the server")
+        for (kept in cache.values) kept!!.javaClass.getDeclaredField("at").also { it.isAccessible = true }.let { it.setLong(kept, it.getLong(kept) - 15_000) }
+        time.advance(15_000)
+    }
+
     @Test fun theLegacyLoopFollowsTheRenameAndKeepsTheTab() {
         val bin = File(root, "bin").apply { mkdirs() }
         File(bin, "tmux").apply { writeText(FAKE_TMUX); setExecutable(true) }
@@ -89,8 +107,11 @@ class RenameLegacyLoopTest {
         val conn = BudgetFixture.connectedManager(storage, FakeSession { _ -> LocalExecChannel(env) })
         o.connectionRegistry.putSsh("t1", conn)
         // what attachSessionRuntime → startReconcileLoop starts for a legacy tab at attach: under the OLD name
+        val time = steppedTimeOf(o)
         o.persistence.startSessionIdRefresh("t1", OLD, conn)
-        Thread.sleep(2_500) // its first tick ran (old name live, nothing tombstoned)
+        time.awaitWait(1_000)
+        time.advance(1_000)
+        time.awaitWait(15_000) // its first tick ran (old name live, nothing tombstoned)
         assertNotNull(tabs.getTab("t1"))
 
         runBlocking { withTimeout(20_000) { o.renameTmuxSession("t1", OLD, NEW) } }
@@ -98,7 +119,8 @@ class RenameLegacyLoopTest {
         assertTrue(File(root, ".claude-remote/forgotten").readText().lines().contains(OLD), "the old name's tombstone")
 
         // the loop's next tick comes within 15 s: it must look at the NEW name, which is live and not tombstoned
-        Thread.sleep(17_000)
+        nextTick(o, time)
+        time.awaitWait(15_000, 20_000) // that tick is over
         assertNotNull(tabs.getTab("t1"), "the device that renamed the session forgot its own tab")
         assertTrue(sessions.load().any { it.tmuxSessionName == NEW }, "the renamed tab's stored row: ${sessions.load()}")
         assertFalse(logLines.any { "closed on another device" in it }, logLines.filter { "forget" in it.lowercase() }.toString())
@@ -108,8 +130,9 @@ class RenameLegacyLoopTest {
         // the loop forgets the tab (a loop still on the old name would never see it: that name's verdict is not the tab's)
         File(root, ".claude-remote/forgotten").appendText("$NEW\n")
         File(root, "live").writeText("$OTHER\n")
+        nextTick(o, time)
         val deadline = System.currentTimeMillis() + 20_000
-        while (System.currentTimeMillis() < deadline && sessions.load().isNotEmpty()) Thread.sleep(250)
+        while (System.currentTimeMillis() < deadline && sessions.load().isNotEmpty()) Thread.sleep(20)
         assertTrue(sessions.load().isEmpty(), "the tab whose new name was closed elsewhere is kept: ${sessions.load()}")
     }
 

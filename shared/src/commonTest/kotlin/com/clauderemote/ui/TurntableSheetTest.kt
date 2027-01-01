@@ -17,7 +17,7 @@ class TurntableSheetTest {
 
     @Test
     fun theShapeIsReadFromTheFileName() {
-        assertEquals(default, TurntableSheet.parse("/home/lucas/3D/benchy.turntable-36x3c12.png"))
+        assertEquals(default, TurntableSheet.parse("/home/user/3D/benchy.turntable-36x3c12.png"))
         assertEquals(TurntableSheet(24, 1, 8), TurntableSheet.parse("x.TURNTABLE-24x1c8.PNG"))
     }
 

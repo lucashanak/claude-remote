@@ -108,8 +108,8 @@ class JarvisDataTest {
           "created": 30, "expires": 630},
          {"id": "m-20261108-0001", "kind": "mail", "target": "claude-server-kx--a", "title": "Zpráva pro a",
           "detail": "Celé znění", "created": 10, "expires": 99999},
-         {"id": "x-20261108T101600Z-cd34", "kind": "open", "target": "/home/u/kontexta", "title": "Otevřít kontexta",
-          "detail": "účet nekrachni (výchozí podle politiky)", "created": 40, "expires": 640},
+         {"id": "x-20261108T101600Z-cd34", "kind": "open", "target": "/home/u/korvetta", "title": "Otevřít korvetta",
+          "detail": "účet nordlicht (výchozí podle politiky)", "created": 40, "expires": 640},
          {"id": "x-20261108T101700Z-ef56", "kind": "restore", "target": "claude-server-kx--pdf", "title": "Obnovit pdf",
           "created": 50},
          {"id": "x-1", "kind": "reboot", "target": "box", "title": "?", "detail": "?"},
@@ -195,7 +195,7 @@ class JarvisDataTest {
         assertFalse(JarvisData.canApprove(close, seenWhole = false, nowMs = 0))
         assertTrue(JarvisData.canApprove(close, seenWhole = true), "no clock, no expiry judged: the server decides")
         assertEquals("Návrh: zavřít soniox", JarvisData.heading(close))
-        assertEquals("Návrh: otevřít kontexta", JarvisData.heading(ps.first { it.kind == JarvisProposalKind.OPEN }))
+        assertEquals("Návrh: otevřít korvetta", JarvisData.heading(ps.first { it.kind == JarvisProposalKind.OPEN }))
         assertEquals("Návrh: obnovit pdf", JarvisData.heading(ps.first { it.kind == JarvisProposalKind.RESTORE }))
         assertEquals("Návrh zprávy → a", JarvisData.heading(ps.first { it.kind == JarvisProposalKind.MAIL }))
         assertEquals("Provést", JarvisData.approveLabel(close))
@@ -207,12 +207,12 @@ class JarvisDataTest {
 
     @Test fun aGoalProposalShowsItsSentenceAndDetailAndCanBeApproved() {
         val p = JarvisData.parseJarvisProposals(
-            """[{"id": "x-20261225T070000-ab12", "kind": "goal", "target": "claude-server-kx-yolo--issues claude-server-web--fyzio",
+            """[{"id": "x-20261225T070000-ab12", "kind": "goal", "target": "claude-server-kx-yolo--issues claude-server-web--foton",
             "title": "Smím hlídat a popohánět? Ano?", "detail": "Cíl: Issues\nHotovo, když: CI zelené\nVede: issues (/home/u/kx)",
             "created": 10, "expires": 86400010}]""",
         )!!.single()
         assertEquals(JarvisProposalKind.GOAL, p.kind)
-        assertEquals("Návrh: hlídat a popohánět issues, fyzio", JarvisData.heading(p))
+        assertEquals("Návrh: hlídat a popohánět issues, foton", JarvisData.heading(p))
         assertEquals("Smím hlídat a popohánět? Ano?", p.title)
         assertEquals("Cíl: Issues\nHotovo, když: CI zelené\nVede: issues (/home/u/kx)", p.text)
         assertEquals("Schválit", JarvisData.approveLabel(p))

@@ -25,7 +25,6 @@ import os
 import re
 import sys
 import threading
-import time
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -661,7 +660,7 @@ def wake_steps(env, entries, now, notes=None):
             if e.get("src") == "block" and e.get("sub") == "limit" and e.get("name"):
                 lim = m.limit_now(e["name"], sessions) or {}
                 if J.auto_continue_live(lim, now):
-                    note = f"pokračuje po obnově limitu sama (v {lim['autoContinue']}), resume nezkoušej"
+                    note = f"pokračuje po obnově limitu sama (v {J.auto_continue_hm_cz(lim)}), resume nezkoušej"
                 elif m.resume_check(e["name"], sessions, now)[1] is None:
                     step = f"cr-mail resume {e.get('short') or J.short_name(e['name'])}"
             elif e.get("src") == "task" and M.TASK_RE.fullmatch(str(e.get("task") or "")):
@@ -718,8 +717,8 @@ def wake_switch(env, entries, now, notes=None, at=None):
 
 
 # F9 S1: one wake offers one kind of proposal, the first of these it has something for. `owner` (a dialog of another
-# account), `cut` (sessions a restart interrupted); `goal` comes alone, once a day (jarvisalert._idea).
-WAKE_OFFERS = ("dialog", "owner", "cut", "question", "move", "goal")
+# account); `goal` comes alone, once a day (jarvisalert._idea).
+WAKE_OFFERS = ("dialog", "owner", "question", "move", "goal")
 WHOLE_MIN = 300  # less of an answer's end than this says no more than its question alone
 WAKE_LATER = "zatím jen řekni, nic k tomu nenavrhuj"
 
@@ -747,7 +746,6 @@ def wake_offers(m, entries, answers, move):
                    and not m.check_high_impact(e["name"])],
         "owner": [i for i, e in enumerate(entries) if e.get("src") == "block" and e.get("name")
                   and e.get("sub") == "waiting" and e.get("data") == J.OWNER_CZ and not m.check_high_impact(e["name"])],
-        "cut": [i for i, e in enumerate(entries) if e.get("src") == "incident" and e.get("sub") == "cut"],
         "question": [i for i, a in enumerate(answers) if a and a[1]],
         "move": move,
         "goal": [i for i, e in enumerate(entries) if e.get("src") == "round" and e.get("sub") == "idea"],
@@ -844,9 +842,8 @@ def cmd_wake(env, a, now):
             extra = f"navrhni: cr-mail answer --to {_arg(short)}" + f' --q {ans[1]} "<odpověď>"'
         return _wake_line(e, step, now, "; ".join(x for x in (note, extra) if x), shown)
     foot = []
-    if kind in ("owner", "cut"):
-        foot.append({"owner": "Dialog cizího účtu", "cut": "Pokyn přerušeným sessions, ať pokračují,"}[kind]
-                    + f" smíš jen navrhnout: cr-approve propose --{kind}-all; skonči doslova větou, kterou vypíše.")
+    if kind == "owner":
+        foot.append("Dialog cizího účtu smíš jen navrhnout: cr-approve propose --owner-all; skonči doslova větou, kterou vypíše.")
     if kind == "question":
         foot.append("U otázky s „navrhni:“: jde-li odpovědět ano nebo ne, nebo session sama něco doporučuje, navrhni tím "
                     "příkazem odpověď (jedna celá věta, co má udělat, do 80 znaků) a skonči doslova větou, kterou "
@@ -884,7 +881,6 @@ def cmd_wake(env, a, now):
 # ---------------------------------------------------------------------------------------------------------- briefing
 
 BRIEF_NIGHT_MS = 12 * 3600 * 1000
-LLM_URL = "http://192.168.1.94:8080/v1"
 LLM_MODEL = "xtx-swift-qwen4-iq4xs"
 LLM_TIMEOUT_S = 25  # a model that is not loaded yet answers after 18.6 s (measured)
 LLM_SYSTEM = ("Jsi stručný asistent. Dostaneš strojový přehled stavu Claude sessions. Vyber z něj nejvýš tři "
@@ -908,7 +904,7 @@ _SENT_END_RE = re.compile(r"(?<=[.!?])\s+(?=\W*[A-ZÁČĎÉĚÍŇÓŘŠŤÚŮÝ�
 
 def briefing_data(env, which, now):
     """Everything the briefing says, deterministically. Morning: the last 12 hours ("přes noc"); evening: since
-    local midnight ("dnes")."""
+    Prague midnight ("dnes")."""
     sessions, st, warn = load(env, now)
     vis = [s for s in sessions.values() if not s.get("self") and s.get("state") != "gone"]
     counts = {}
@@ -918,8 +914,7 @@ def briefing_data(env, which, now):
     if which == "morning":
         wait = [d for d in wait if not d["later"]]
     if which == "evening":
-        lt = time.localtime(now / 1000)
-        since = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1)) * 1000)
+        since = J.midnight(now)
     else:
         since = now - BRIEF_NIGHT_MS
     tasks = []
@@ -952,7 +947,14 @@ def briefing_data(env, which, now):
                 stale = [r["short"] for r in JO.stale(env, now, sessions=sessions)]
         except Exception:  # noqa: BLE001
             stale = []
-    return {"which": which, "at": now, "since": since, "warning": warn, "counts": counts, "total": len(vis),
+    todos = []
+    if which == "morning":
+        try:
+            import jarvisvoice as JV
+            todos = [dict(t, text=M.data_text(t["text"], 160)) for t in JV.due_todos(env, now)]
+        except Exception:  # noqa: BLE001
+            pass
+    return {"which": which, "at": now, "since": since, "warning": warn, "todos": todos, "counts": counts, "total": len(vis),
             "stale": stale,
             "inbox": wait, "tasks": tasks, "happened": happened, "alerts": len(alerts),
             "alertsBlock": sum(1 for a in alerts if a["kind"] in ("block", "incident", "jblock")),
@@ -1018,6 +1020,9 @@ def briefing_say(d):
         r = d["reminders"][0]
         k = len(d["reminders"])
         out.append(f"{'Připomínka' if k == 1 else f'Připomínky: {J.num_f(k)}, první'} v {JA.hm(r['due'])}.")
+    if d["todos"]:  # his own list (cr-voice); the texts are for the eyes only
+        k, late = len(d["todos"]), sum(1 for t in d["todos"] if t["overdue"])
+        out.append(f"Tvoje úkoly na dnešek: {JW._num(k, 'm')}" + (f", z toho {JW._num(late, 'm')} po termínu." if late else "."))
     if d["mode"] != "normal":
         out.append(JA.mode_say(d["mode"], d["until"], d["at"]))
     u = usage_say(d["usage"])
@@ -1059,6 +1064,10 @@ def briefing_text(d):
         lines.append("  zavřené: " + ", ".join(c["short"] for c in d["closed"][:10]))
     for r in d["reminders"][:5]:
         lines.append(f"Připomínka {JA.when_cz(r['due'], d['at'])}: «{r['text']}»")
+    if d["todos"]:
+        k = len(d["todos"])
+        lines.append(f"Lukášovy vlastní úkoly na dnešek a po termínu: {k}" + (", prvních 5:" if k > 5 else ""))
+        lines += [f"  {'po termínu ' if t['overdue'] else ''}{_day(t)} «{t['text']}»" for t in d["todos"][:5]]
     ul = usage_line(d["usage"])
     if ul:
         lines.append("Limity: " + ul)
@@ -1066,6 +1075,11 @@ def briefing_text(d):
         lines.append(" ".join(_stale_say(d)) + " (týden nečinné, bez změn, úkolu a pošty: "
                      + ", ".join(d["stale"][:10]) + "; cr-sessions stale, zavřít jen po Lukášově ano)")
     return "\n".join(lines)
+
+
+def _day(t):
+    x = J.local(t["due"])
+    return f"{x.day}. {x.month}." + ("" if t["allDay"] else f" {x.hour}:{x.minute:02d}")
 
 
 def summary_counts(d):
@@ -1086,7 +1100,13 @@ def llm_summary(env, text, timeout_s=LLM_TIMEOUT_S):
     """1-2 sentences without a number from the local model, or None when there are none, on any failure or after
     timeout_s in total. Never in a hook: only `briefing --summary` calls it. The answer is a model's text about session
     data, so it is escaped like one."""
-    url = (env.environ.get("JARVIS_LLM_URL") or LLM_URL).rstrip("/") + "/chat/completions"
+    url = env.environ.get("JARVIS_LLM_URL")
+    if not url:
+        c = J.read_json(os.path.join(env.state_dir, "config.json"), {})
+        url = c.get("llmUrl") if isinstance(c, dict) else None
+    if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+        return None  # no model set: as when its server is down
+    url = url.rstrip("/") + "/chat/completions"
     body = {"model": env.environ.get("JARVIS_LLM_MODEL") or LLM_MODEL, "temperature": 0.2, "max_tokens": 300,
             "chat_template_kwargs": {"enable_thinking": False},
             "messages": [{"role": "system", "content": LLM_SYSTEM}, {"role": "user", "content": text[:6000]}]}
@@ -1157,8 +1177,7 @@ def _i(v):
         return 0
 
 
-def _hm(ms):
-    return time.strftime("%H:%M", time.localtime(ms / 1000))
+_hm = J.hm
 
 
 def _local_hm(iso):

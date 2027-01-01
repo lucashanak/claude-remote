@@ -16,7 +16,7 @@ import kotlin.test.assertTrue
 
 /** The client's rules of `term.pty` (batch B7): vectors 51–64 frame by frame, the code tables, the phases around a gen. */
 class CrdTerminalsTest {
-    private val vectors = listOf("51", "52", "53", "54", "55", "56", "57", "58", "59", "62", "63", "64")
+    private val vectors = listOf("51", "52", "53", "54", "55", "56", "57", "58", "59", "62", "63", "64", "70", "71")
 
     private fun JsonObject.num(k: String) = getValue(k).jsonPrimitive.long
     private fun JsonObject.flag(k: String) = this[k]?.jsonPrimitive?.content == "true"
@@ -87,9 +87,10 @@ class CrdTerminalsTest {
 
     @Test
     fun codeTablesAreTheOnesOfTheVectors() {
-        val codes = CrpGolden.expect(CrpGolden.byNumber("53"))["codes"]!!.jsonObject
         val names = mapOf("self" to Resume.SELF, "button" to Resume.BUTTON, "cause" to Resume.CAUSE, "gen" to Resume.GEN, null to Resume.END)
-        fun table(st: String) = codes[st]!!.jsonObject.mapValues { names.getValue(CrpGolden.str(it.value)) }
+        fun table(st: String) = listOf("53", "70").fold(emptyMap<String, Resume>()) { all, v -> // 70 adds to 53
+            all + CrpGolden.expect(CrpGolden.byNumber(v))["codes"]!!.jsonObject[st]?.jsonObject.orEmpty().mapValues { names.getValue(CrpGolden.str(it.value)) }
+        }
         assertEquals(table("refused"), CrpTermPty.REFUSED_CODES)
         assertEquals(table("unknown"), CrpTermPty.UNKNOWN_CODES)
     }
@@ -182,6 +183,7 @@ class CrdTerminalsTest {
         val g = live().apply { sent(1, TermKind.PASTE, true) }
         assertFalse(g.maySend(TermKind.KEYS, a), "keys inside a paste")
         assertFalse(g.maySend(TermKind.KEYS, byteArrayOf(3)), "Ctrl-C inside a paste is a violation too")
+        assertFalse(g.maySend(TermKind.MOUSE, a), "and so is a click")
         assertTrue(g.maySend(TermKind.PASTE, a))
         assertFalse(g.mayRenew(), "a TIN is not answered")
         g.onInAck(1, 1, "refused", "E_IN_EXPIRED")

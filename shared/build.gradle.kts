@@ -303,7 +303,7 @@ val integrationTest by tasks.registering(Test::class) {
     // set). Both are read here through the providers API: with the configuration cache on, the environment a Test task
     // hands its JVM is the one stored with the cache entry, so a CRD_BIN set (or changed) after that never reached the
     // tests; read this way, a changed value invalidates the entry and the JVM gets exactly this run's value (or none).
-    // CRD_OLD_BIN (optional, never in CI): an older crd, for the tests of a daemon without `in.once` (0.2.x) or `term.pty` (0.3.0).
+    // CRD_OLD_BIN (optional, never in CI): an older crd, for the tests of a daemon without `in.once` (0.2.x), `term.pty` (0.3.0) or `rpc.cmd` (0.4.0).
     for (name in listOf("CRD_BIN", "CRD_OLD_BIN", "CI")) {
         val value = providers.environmentVariable(name).orNull
         if (value != null) environment(name, value) else environment.remove(name)
@@ -321,7 +321,7 @@ val integrationTest by tasks.registering(Test::class) {
     //   A pattern `*Name` matches the class, not its nested classes (`Name$Inner` stays in the job `integration`). The list
     //   and this block are pinned word for word in scripts/ci/test-tests-gate.sh, which also checks that each pattern
     //   names exactly one file `<Name>.kt` under src/desktopIntegrationTest.
-    val crdHeavy = listOf("*CrdEvIntegrationTest", "*InputCrdIntegrationTest", "*StartCrdIntegrationTest", "*TermCrdIntegrationTest", "*TxCrdIntegrationTest", "*TxHandoverIntegrationTest")
+    val crdHeavy = listOf("*CmdCrdIntegrationTest", "*CrdEvIntegrationTest", "*InputCrdIntegrationTest", "*StartCrdIntegrationTest", "*TermCrdIntegrationTest", "*TxCrdIntegrationTest", "*TxHandoverIntegrationTest")
     if (providers.gradleProperty("crBurst").orNull != "true") filter.excludeTestsMatching("*TxBurstMeasureTest")
     when (val heavy = providers.gradleProperty("crItHeavy").orNull) {
         null, "true" -> {}
@@ -388,37 +388,53 @@ val integrationTest by tasks.registering(Test::class) {
 
 // ---- CI shards ---------------------------------------------------------------------------------------------
 // `-PtestShard=<i>/<n>` runs the i-th of n parts of desktopTest or integrationTest; tests.yml runs the parts as a
-// matrix. The part of a class is a function of its name and n alone, so every class (also one nobody listed here) is in
-// exactly one part. The seconds only balance the parts: classes measured above ~8 s on GHA (run 49883319798), the rest
-// is spread by hash. A stale number makes a part slower, never incomplete. Without the property everything runs.
+// matrix. The part of a class follows from its name, n and the numbers below, which all parts of a commit share, so every
+// class (also one nobody listed here) is in exactly one part. The seconds only balance the parts: classes measured above
+// ~8 s on GHA (run 52419014518), the rest is spread by hash. A stale number makes a part slower, never incomplete.
+// Without the property everything runs.
 // The block and the class TestShard are pinned word for word in scripts/ci/test-tests-gate.sh.
-val testSeconds = mapOf(
+// Each map is balanced apart: desktopTest, the job integration, the job integration-crd.
+val testSeconds = listOf(mapOf(
     // desktopTest
-    "StreamdReaderCharacterizationTest" to 113, "ReconnectLivenessTest" to 88, "OwnerDialogShellTest" to 58,
-    "FallbackSettleWaitTest" to 43, "BackgroundParkTest" to 40, "RenameLegacyLoopTest" to 34, "HookStateNotifyTest" to 34,
-    "TxHandoverTest" to 33, "FavoriteCommandsShellTest" to 32, "EventSinkSeamTest" to 25, "FreshCreateParseTest" to 25,
-    "ChannelBudgetSitesTest" to 21, "FullTransportTest" to 19, "StdinScriptShellTest" to 17, "RenameReconnectTest" to 17,
-    "SockhealRefusalBrakeTest" to 15, "OpenedAdoptionWiringTest" to 15, "LiveFileCanaryTest" to 13,
-    "SessionSwitchShellTest" to 12, "OrchestratorReleaseTest" to 11, "CrpEvSourceThreadsTest" to 11,
-    "CrpTxSourceThreadsTest" to 11, "GatedExecChannelsTest" to 11, "EvRouteServiceTest" to 10,
-    "WatcherCharacterizationTest" to 10, "ChannelSuspectTest" to 9, "ChannelOpenTest" to 9, "JschCrpPipeTest" to 9,
-    // integrationTest
-    "ChannelHealthIntegrationTest" to 196, "ChannelBudgetIntegrationTest" to 167, "ExecRerouteIntegrationTest" to 111,
-    "DriftV20IdentityIntegrationTest" to 94, "CrdIntegrationTest" to 80, "HasSessionNoServerIntegrationTest" to 76,
-    "DriftV20IntegrationTest" to 74, "RestoreScriptIntegrationTest" to 62, "ExecWiringIntegrationTest" to 58,
-    "RenameDriftIntegrationTest" to 42, "HookScriptIntegrationTest" to 35, "SessionOpsIntegrationTest" to 34,
-    "ReconnectLivenessIntegrationTest" to 31, "ExecRoutingIntegrationTest" to 29, "CrdFixtureSelfTest" to 27,
-    "PoolV2IntegrationTest" to 26, "DriftPrefixesIntegrationTest" to 19, "CrdRetryNowIntegrationTest" to 17,
-    "StreamdCharacterizationIntegrationTest" to 10,
-)
+    "DialogScriptShellTest" to 150, "OwnerDialogShellTest" to 107, "ChatHistoryViewTest" to 64,
+    "CrdTabWiringTest" to 46, "FallbackSettleWaitTest" to 43, "ReconnectLivenessTest" to 41,
+    "ReplyServerCommandTest" to 39, "HookStateNotifyTest" to 34, "TxHandoverTest" to 34, "BackgroundParkTest" to 33,
+    "TerminalScreenDialogTest" to 28, "EventSinkSeamTest" to 25, "TranscriptViewTest" to 23,
+    "ChannelBudgetSitesTest" to 21, "FullTransportTest" to 19, "SessionOpsParseTest" to 19, "RenameReconnectTest" to 16,
+    "TranscriptStreamPollTest" to 16, "TranscriptTasksAndPicturesTest" to 16, "LiveFileCanaryTest" to 15,
+    "OpenedAdoptionWiringTest" to 15, "SockhealRefusalBrakeTest" to 15, "TerminalScreenDraftsTest" to 15,
+    "AttachMenuTest" to 14, "FavoriteCommandsShellTest" to 14, "SshManagerInputOrderTest" to 14,
+    "OrchestratorReleaseTest" to 13, "StdinScriptShellTest" to 13, "TranscriptCardsDrawTest" to 13,
+    "HistoryLoaderTest" to 12, "LauncherScreenTest" to 12, "SessionSwitchShellTest" to 12,
+    "CrpEvSourceThreadsTest" to 11, "CrpTxSourceThreadsTest" to 11, "GatedExecChannelsTest" to 11,
+    "EvRouteServiceTest" to 10, "FreshCreateParseTest" to 10, "WatcherCharacterizationTest" to 10,
+    "ChannelOpenTest" to 9, "ChannelSuspectTest" to 9, "JschCrpPipeTest" to 9, "AccountsScreenTest" to 8,
+    "ExecNoFreshConnectionTest" to 8, "LegacyPollerBudgetTest" to 8, "RenameUncertainTest" to 8,
+), mapOf(
+    // integrationTest -PcrItHeavy=false
+    "SshTransportIntegrationTest" to 443, "ChannelHealthIntegrationTest" to 207, "ChannelBudgetIntegrationTest" to 169,
+    "DriftV20IdentityIntegrationTest" to 144, "DriftV20IntegrationTest" to 113, "ExecRerouteIntegrationTest" to 112,
+    "RestoreScriptIntegrationTest" to 83, "CrdNewTransportIntegrationTest" to 34, "CrdIntegrationTest" to 81, "HasSessionNoServerIntegrationTest" to 76,
+    "ExecWiringIntegrationTest" to 59, "SessionOpsIntegrationTest" to 53, "RenameDriftIntegrationTest" to 50,
+    "HookScriptIntegrationTest" to 38, "ExecRoutingIntegrationTest" to 32, "ReconnectLivenessIntegrationTest" to 31,
+    "CrdFixtureSelfTest" to 29, "PoolV2IntegrationTest" to 28, "DriftPrefixesIntegrationTest" to 24,
+    "DriftV22IntegrationTest" to 21, "CrdRetryNowIntegrationTest" to 17, "StreamdCharacterizationIntegrationTest" to 10,
+    "LazyAttachIntegrationTest" to 9, "FreshLaunchIntegrationTest" to 8,
+), mapOf(
+    // integrationTest -PcrItHeavy=only, measured on GHA with crd 0.5.0 (run 52498814761); a class without a file takes no
+    // room in the balance.
+    "TermCrdIntegrationTest" to 655, "CmdCrdIntegrationTest" to 394, "StartCrdIntegrationTest" to 127,
+    "InputCrdIntegrationTest" to 104, "CrdEvIntegrationTest" to 95, "TxCrdIntegrationTest" to 79,
+    "TxHandoverIntegrationTest" to 74,
+).filterKeys { file("src/desktopIntegrationTest/kotlin/com/clauderemote/integration/$it.kt").exists() })
 
-class TestShard(private val index: Int, count: Int, seconds: Map<String, Int>) : Spec<FileTreeElement>, java.io.Serializable {
+class TestShard(private val index: Int, count: Int, seconds: List<Map<String, Int>>) : Spec<FileTreeElement>, java.io.Serializable {
     private val parts = count
     private val placed = HashMap<String, Int>().also { placed ->
-        // the slowest first, each to the least loaded part; unit and integration classes are balanced apart
-        for ((_, group) in seconds.entries.groupBy { it.key.endsWith("IntegrationTest") || it.key == "CrdFixtureSelfTest" }) {
+        // the slowest first, each to the least loaded part
+        for (group in seconds) {
             val load = IntArray(count)
-            for ((name, s) in group.sortedWith(compareBy({ -it.value }, { it.key }))) {
+            for ((name, s) in group.entries.sortedWith(compareBy({ -it.value }, { it.key }))) {
                 val part = load.indices.minByOrNull { load[it] }!!
                 placed[name] = part; load[part] += s
             }

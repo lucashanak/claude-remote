@@ -40,10 +40,23 @@ internal class WhisperDictation(
     private val continuous: Boolean,
     private val onFinal: (String) -> Unit,
     private val onError: (String) -> Unit,
+    // Fired (on main) when the capture is over and every transcript has been
+    // delivered — also when there was none.
+    private val onEnd: (() -> Unit)? = null,
+    // Null = the capture ends with the first utterance (or never, [continuous]). Set: the whole dictation is one
+    // [onFinal]; a breath does not end it, only this much silence or nobody speaking at all.
+    private val wholeSilenceMs: Int? = null,
+    // Only with [wholeSilenceMs]: what is transcribed so far, as the user speaks on.
+    private val onPartial: ((String) -> Unit)? = null,
+    // Only with [wholeSilenceMs], on main: the microphone is closed, the last transcriptions are still to come.
+    private val onRecorded: (() -> Unit)? = null,
+    // Fired (on main) once the microphone records.
+    private val onListening: (() -> Unit)? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
     @Volatile private var stopped = false
+    @Volatile private var finishing = false
 
     fun start() {
         if (!WhisperModelManager.isModelReady(context)) {
@@ -59,7 +72,13 @@ internal class WhisperDictation(
         }
         if (job != null) return
         stopped = false
-        job = scope.launch { runLoop() }
+        job = scope.launch { try { runLoop() } finally { onEnd?.let { postOnMain(it) } } }
+    }
+
+    /** Stop listening and transcribe what was said since the last pause; [stop] drops it. */
+    fun finish() {
+        finishing = true
+        stopped = true
     }
 
     fun stop() {
@@ -119,6 +138,11 @@ internal class WhisperDictation(
         val shortBuf = ShortArray(WINDOW_SIZE)
         try {
             recorder.startRecording()
+            postOnMain { if (!stopped) onListening?.invoke() }
+            if (wholeSilenceMs != null) {
+                recordWhole(recorder, vad, recognizer, SpeechEnd(wholeSilenceMs))
+                return
+            }
             while (!stopped && scope.isActive) {
                 val n = recorder.read(shortBuf, 0, shortBuf.size)
                 if (n <= 0) continue
@@ -137,6 +161,15 @@ internal class WhisperDictation(
                     }
                 }
             }
+            if (finishing) {
+                vad.flush()
+                val tail = StringBuilder()
+                while (!vad.empty()) {
+                    tail.append(' ').append(transcribe(recognizer, vad.front().samples))
+                    vad.pop()
+                }
+                if (tail.isNotBlank()) postOnMain { onFinal(tail.toString().trim()) }
+            }
         } catch (_: Throwable) {
             // Fall through to cleanup.
         } finally {
@@ -145,6 +178,50 @@ internal class WhisperDictation(
             runCatching { vad.release() }
             runCatching { recognizer.release() }
         }
+    }
+
+    /** The recording never waits for a transcription (it takes seconds): that runs on a thread of its own, phrase by phrase. */
+    private fun recordWhole(recorder: AudioRecord, vad: Vad, recognizer: OfflineRecognizer, end: SpeechEnd) {
+        val phrases = java.util.concurrent.LinkedBlockingQueue<FloatArray>()
+        val said = StringBuilder()
+        val writer = kotlin.concurrent.thread(name = "whisper-dictation") {
+            while (true) {
+                val phrase = phrases.take()
+                if (phrase.isEmpty()) break
+                // thrown away meanwhile
+                if (stopped && !finishing) continue
+                val text = transcribe(recognizer, phrase)
+                if (text.isBlank()) continue
+                if (said.isNotEmpty()) said.append(' ')
+                val soFar = said.append(text).toString()
+                postOnMain { onPartial?.invoke(soFar) }
+            }
+        }
+        fun drain() {
+            while (!vad.empty()) { vad.front().samples.takeIf { it.isNotEmpty() }?.let(phrases::add); vad.pop() }
+        }
+        try {
+            val buf = ShortArray(WINDOW_SIZE)
+            while (!stopped && scope.isActive) {
+                val n = recorder.read(buf, 0, buf.size)
+                if (n <= 0) continue
+                vad.acceptWaveform(FloatArray(n) { buf[it] / 32768.0f })
+                val voiced = vad.isSpeechDetected()
+                drain()
+                if (end.heard(voiced, n * 1000 / SAMPLE_RATE)) finish()
+            }
+            runCatching { recorder.stop() }
+            if (finishing) {
+                onRecorded?.let { postOnMain(it) }
+                vad.flush()
+                drain()
+            }
+        } finally {
+            // also after an error: the recognizer is released only once nobody uses it
+            phrases.add(FloatArray(0))
+            writer.join()
+        }
+        if (finishing && said.isNotEmpty()) said.toString().let { all -> postOnMain { onFinal(all) } }
     }
 
     private fun transcribe(recognizer: OfflineRecognizer, samples: FloatArray): String {

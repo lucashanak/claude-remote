@@ -155,15 +155,15 @@ class DigestTest(unittest.TestCase):
 
     def test_brief(self):
         fx = self.fx
-        fx.usage("hanakl@nekrachni.cz", 7, 67)
-        fx.usage("lukashanak@kontexta.cz", 85, 40, resets="2026-11-06T23:30:00+00:00")
+        fx.usage("havell@nordlicht.xx", 7, 67)
+        fx.usage("liborhavel@korvetta.xx", 85, 40, resets="2026-11-06T23:30:00+00:00")
         self.tick()
         b = run(fx, "brief")
         self.assertIn("4 sessions: 4 pracuje", b)
-        self.assertIn("Limity: nekrachni 5h 7 % / 7d 67 % · kontexta 5h 85 % / 7d 40 %", b)
+        self.assertIn("Limity: nordlicht 5h 7 % / 7d 67 % · korvetta 5h 85 % / 7d 40 %", b)
         say = run(fx, "brief", "--say")
-        self.assertTrue(say.startswith("4 sessions, pracují čtyři sessions. Nic na tebe nečeká. Nekrachni: pět hodin "
-                                       "7 procent, týden 67 procent. Kontexta: pět hodin 85 procent, týden 40 procent, "
+        self.assertTrue(say.startswith("4 sessions, pracují čtyři sessions. Nic na tebe nečeká. Nordlicht: pět hodin "
+                                       "7 procent, týden 67 procent. Korvetta: pět hodin 85 procent, týden 40 procent, "
                                        "obnoví se v "), say)
         self.assertLessEqual(len(run(fx, "brief", "--max-chars", "200")), 200)
 
@@ -209,12 +209,12 @@ class DigestTest(unittest.TestCase):
 
     def test_usage_say(self):
         fx = self.fx
-        fx.usage("hanakl@nekrachni.cz", 1, 2)
-        fx.usage("lukas-kontexta-cz", 0, 100, fetched_s=T0 // 1000 - 3600)
+        fx.usage("havell@nordlicht.xx", 1, 2)
+        fx.usage("libor-korvetta-xx", 0, 100, fetched_s=T0 // 1000 - 3600)
         self.assertEqual(run(fx, "usage", "--say"),
-                         "Nekrachni: pět hodin 1 procento, týden 2 procenta. "
-                         "Lukas kontexta: pět hodin 0 procent, týden 100 procent, údaje jsou staré.")
-        self.assertEqual(json.loads(run(fx, "usage", "--json"))["usage"]["hanakl@nekrachni.cz"]["sevenDay"], 2)
+                         "Nordlicht: pět hodin 1 procento, týden 2 procenta. "
+                         "Libor korvetta: pět hodin 0 procent, týden 100 procent, údaje jsou staré.")
+        self.assertEqual(json.loads(run(fx, "usage", "--json"))["usage"]["havell@nordlicht.xx"]["sevenDay"], 2)
 
     def test_closed_record_in_delta(self):
         fx = self.fx

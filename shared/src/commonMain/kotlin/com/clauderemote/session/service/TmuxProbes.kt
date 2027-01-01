@@ -247,7 +247,7 @@ internal class TmuxProbes(
      *
      * EXACT target (`-t '=name'`): plain `-t` falls back to prefix matching, so
      * `has-session` answered YES for a DEAD session whenever some other session
-     * merely started with the same name (`…--cashy` vs `…--cashy-2`) — and the
+     * merely started with the same name (`…--kasa` vs `…--kasa-2`) — and the
      * attach that followed landed the user in the wrong conversation instead of
      * rebuilding theirs.
      */

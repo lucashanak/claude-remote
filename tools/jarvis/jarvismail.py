@@ -94,7 +94,7 @@ FINAL = ("replied", "expired", "cancelled", "dropped")
 MAX_ENTERS = 2
 # rev-f2a MED4: a proposal turns into mail only on Lukáš's NEXT prompt, and only when that prompt is a short "yes" or
 # names the message. Short: "ano, ale pošli to spíš do B" is a new instruction, not a confirmation.
-# rev-f4 M1: a bare yes is the WHOLE prompt ("OK, díky, a co dělá kontexta?" approved three proposals), and it
+# rev-f4 M1: a bare yes is the WHOLE prompt ("OK, díky, a co dělá korvetta?" approved three proposals), and it
 # approves only when exactly one proposal (mail or action) waits; with more, Lukáš names the id. The same rule for mail
 # and for actions (jarvisops uses this one).
 # r1125 P5 (live 2026-11-12 18:53: "potvrd to" was not taken, the proposal dropped and Jarvis made it again): the
@@ -157,6 +157,8 @@ def strip_voice(prompt):
 AUTO_BY = "jarvis-auto"
 # F5f: the fixed instruction after a verified account switch (jarvisswitch); never counted as Jarvis's own step
 SWITCH_BY = "jarvis-switch"
+# automatic lines with a way there of minutes, checked again before the paste and before a late Enter (`_gone`)
+SHORT_AUTO = ("push", "restart")
 AUTO_RESUME_TEXT = "Limit se obnovil, pokračuj, kde jsi skončil."
 NUDGE_MAX = 2
 # rev-f5c N1: a limit hit this soon after a delivered auto "pokračuj" is a relapse: the "limit se obnovil" was wrong
@@ -168,7 +170,7 @@ WAKE_PROPOSALS = 1
 
 # I7: until the voice readback (F5) exists these names get nothing. Case-insensitive on purpose: `*PROD*` typed by a
 # person as `prod-api` or `Prod` is the same risk; a false refusal costs a sentence, a false pass costs production.
-# "prodej" and "produkt" (a sale, a product) are not production, "produktivní" and "Produktion" are: `predprodej` was refused as PROD (2026-12-27).
+# "prodej" and "produkt" (a sale, a product) are not production, "produktivní" and "Produktion" are: `prodejna-listku` was refused as PROD (2026-12-27).
 HIGH_IMPACT = re.compile(r"prod(?!ej|ukt(?!i[ov]))|db-|deploy|proxmox", re.IGNORECASE)
 # F5g V2 `cr-mail answer`: the question's code (jarvislib.question_id) as Jarvis is shown it, how long the answer may
 # still go out, and what is never answered through him, in the question or in the answer (on yes_fold)
@@ -968,9 +970,10 @@ class Mail:
             return "Jarvis neposílá poštu sám sobě"
         return None
 
-    def check_send_limits(self, name, now, prompt_id=None, unanswered_since=None):
+    def check_send_limits(self, name, now, prompt_id=None, unanswered_since=None, hourly=True):
         """Called again under mail.lock right before the record is written: two parallel sends never both pass.
-        `unanswered_since` (F5f S3): only the target's unanswered mail created since then counts."""
+        `unanswered_since` (F5f S3): only the target's unanswered mail created since then counts. `hourly` False: the lines after a restart, one per
+        session, neither end at the hourly limit nor use it up for Lukáš's own mail."""
         if prompt_id is not None and WAKE_RE.fullmatch(prompt_id):
             if self.wake_proposals(prompt_id, now) >= WAKE_PROPOSALS:
                 return "po probuzení nejvýš jeden návrh; další až po Lukášově odpovědi"
@@ -984,8 +987,8 @@ class Mail:
                      and (unanswered_since is None or (J._int(r.get("created")) or 0) >= unanswered_since))
         if open_n >= PER_TARGET_UNANSWERED:
             return f"{name} má {open_n} zprávy bez odpovědi (nejvýš {PER_TARGET_UNANSWERED})"
-        hour = sum(1 for e in self.ledger(now - 3600 * 1000) if e.get("ev") == "proposed")
-        if hour >= PER_HOUR:
+        hour = sum(1 for e in self.ledger(now - 3600 * 1000) if e.get("ev") == "proposed" and e.get("auto") != "restart")
+        if hourly and hour >= PER_HOUR:
             return f"za poslední hodinu už {hour} zpráv (nejvýš {PER_HOUR})"
         return None
 
@@ -1094,10 +1097,6 @@ class Mail:
         import jarvisgoal as G
         return G.push_gone(self.env, self, rec, self.env.now_ms())
 
-    def _cut_gone(self, rec):
-        import jarvisapprove as JAP
-        return JAP.cut_gone(self, rec)
-
     def _goal_gone(self, rec):
         import jarvisgoal as G
         g = G.Goals(self.env).get(rec.get("goal"))
@@ -1105,9 +1104,11 @@ class Mail:
 
     def _gone(self, rec, in_box=False):
         """What this record was queued for does not hold any more: it is cancelled. An answer whose question is gone, an
-        automatic push (F6b) that jarvisgoal.check would not let out now, or whose session moved, and the word to go on
-        after a restart (F9 C) when the session went on, or the server started again."""
-        check = {"push": self._push_gone, "cut": self._cut_gone, "goal": self._goal_gone}.get(rec.get("auto"))
+        automatic push (F6b) that jarvisgoal.check would not let out now, or whose session moved, the message about a goal
+        that is not approved any more, and the line after a restart to a session that works again."""
+        if rec.get("auto") == "restart":
+            return self._restart_gone(rec, in_box)
+        check = {"push": self._push_gone, "goal": self._goal_gone}.get(rec.get("auto"))
         if check is None:
             return self._answer_gone(rec, in_box)
         why = check(rec)
@@ -1118,6 +1119,17 @@ class Mail:
                     r["inBox"] = in_box
                     self.transition(r, "cancelled", ev=rec["auto"] + "-gone", reason=why)
         return bool(why)
+
+    def _restart_gone(self, rec, in_box):
+        """The session a restart had interrupted (jarvisrestart) works again without us: Lukáš or its lead wrote to it."""
+        if not self.worked_since(rec["to"], J._int(rec.get("cut")) or 0):
+            return False
+        with self.lock():
+            r = self.get(rec["id"])
+            if r and r["state"] in ("queued", "delivering", "uncertain"):
+                r["inBox"] = in_box
+                self.transition(r, "cancelled", ev="restart-gone", reason="works")
+        return True
 
     def _answer_gone(self, rec, in_box=False):
         """F5g V2: the question of this answer does not stand any more: cancelled, once told. An unreadable target is
@@ -1188,13 +1200,12 @@ class Mail:
                 self.transition(rec, "queued", ev="approved", decidedBy="named")
         return rec, None
 
-    def send_approved(self, to, text, by, extra=None, guard=None):
+    def send_approved(self, to, text, by):
         """F4: the first task of a session Jarvis has just opened (`cr-sessions open --task`). Lukáš approved the open
         with this text in front of him (he named the project, or said yes to the proposal or its card), so the mail is
         queued at once, without a second "Ano?" and without the fresh-prompt check (an app approval has no prompt).
         Every other check of `send` stays: off, the target resolves, not Jarvis, not I7, the allowlist, the text, the
-        limits. `extra` (F9 C) goes into the record, `guard()` -> reason or None runs under mail.lock with the limits.
-        (record, None) or (None, reason)."""
+        limits. (record, None) or (None, reason)."""
         now = self.env.now_ms()
         why = None
         if self.off():
@@ -1219,22 +1230,19 @@ class Mail:
                "subject": subject_of(clean), "state": "proposed", "created": now, "notBefore": 0, "named": False,
                "opened": True, "expires": now + EXPIRE_MS, "attempts": 0, "enters": 0, "deliveredAt": None,
                "pasteAt": None, "lastBlock": None, "reply": None, "base": None, "conflict": None}
-        rec.update(extra or {})
         body = (f"# Zpráva od Jarvise {mid}\n\n"
                 f"Od: Jarvis (správce Lukášových sessions), na Lukášův pokyn\n"
                 f"\n{clean}\n\n---\n"
                 f"Odpověz normálně poslední zprávou svého tahu, Jarvis si ji přečte sám. "
                 f"Nebo výslovně: cr-mail reply {mid} \"…\"\n")
         with self.lock():
-            why = self.check_send_limits(name, now) or (guard() if guard else None)
+            why = self.check_send_limits(name, now)
             if why:
                 self.log("refused", to=name, reason=why)
                 return None, why
             J.atomic_write(self.msg_path(mid), body)
             self.put(rec)
             self.log("proposed", id=mid, to=name)
-            if rec.get("auto") == "cut":
-                self.log("cut", id=mid, to=name, boot=rec["boot"])  # one word to go on per restart
             self.transition(rec, "queued", ev="approved", decidedBy=by)
         return rec, None
 
@@ -1279,14 +1287,14 @@ class Mail:
                   f"Odpověz normálně poslední zprávou svého tahu, Jarvis si ji přečte sám. "
                   f"Nebo výslovně: cr-mail reply {mid} \"…\"\n")
         with self.lock():
-            why = self.check_send_limits(name, now) or (guard() if guard else None)
+            why = self.check_send_limits(name, now, hourly=kind != "restart") or (guard() if guard else None)
             if why:
                 self.log("refused", to=name, reason=why, by=AUTO_BY, auto=kind)
                 return None, why
             if not line:
                 J.atomic_write(self.msg_path(mid), body)
             self.put(rec)
-            self.log("proposed", id=mid, to=name, task=task, by=AUTO_BY)
+            self.log("proposed", id=mid, to=name, task=task, by=AUTO_BY, auto=kind)
             self.transition(rec, "queued", ev="approved", decidedBy=AUTO_BY)
             self.log("auto", id=mid, to=name, task=task, kind=kind, by=AUTO_BY,
                      **{k: v for k, v in (extra or {}).items() if k in ("limitMs", "goal", "gkind")})
@@ -1368,7 +1376,7 @@ class Mail:
             return None, f"{J.short_name(name)} neběží ({s['state']})"
         if J.auto_continue_live(lim, now):
             # live 2026-11-10: Claude 2.1.32x goes on by itself after the reset; a "pokračuj" would land in running work
-            return None, (f"{J.short_name(name)} pokračuje po obnově limitu sama (v {lim['autoContinue']}); nic "
+            return None, (f"{J.short_name(name)} pokračuje po obnově limitu sama (v {J.auto_continue_hm_cz(lim)}); nic "
                           f"neposílej, řekni to Lukášovi jako fakt")
         ep = J._int(lim["ms"])
         if any(e.get("kind") == "resume" and e.get("to") == name and J._int(e.get("limitMs")) == ep
@@ -1543,7 +1551,7 @@ class Mail:
 
     def expire(self, now):
         for rec in self.all():
-            if (rec.get("answer") or rec.get("auto") == "push") and rec["state"] in ("delivered", "uncertain"):
+            if (rec.get("answer") or rec.get("auto") in SHORT_AUTO) and rec["state"] in ("delivered", "uncertain"):
                 rec["expires"] = J._int(rec.get("created")) + EXPIRE_MS  # its minutes were for the way there
             if answer_stands(rec) and rec["state"] == "proposed":
                 # it stands with its question: gone (Lukáš answered there himself) = the proposal ends without a word
@@ -1948,7 +1956,7 @@ class Mail:
                                                     or self.ready_for_enter(t, line))
                 if why is None and (J._int(rec.get("enters")) or 0) >= MAX_ENTERS:
                     why = "enters-used"
-                if why is None and (rec.get("answer") or rec.get("auto") in ("push", "cut")):
+                if why is None and (rec.get("answer") or rec.get("auto") in SHORT_AUTO):
                     # U6: what was checked before the paste holds for this Enter as well
                     if now >= J._int(rec.get("expires")):
                         with self.lock():
@@ -2178,8 +2186,8 @@ def digest_items(env, since_ms, now):
             continue
         rec = m.get(e.get("id") or "") or {}
         to = rec.get("to") or e.get("to") or ""
-        if rec.get("auto") == "push" and ev not in ("uncertain", "give-up"):
-            continue  # F6b: the goal's own line tells it (jarvisgoal.news)
+        if rec.get("auto") in SHORT_AUTO and ev not in ("uncertain", "give-up"):
+            continue  # F6b: the goal's own line tells it (jarvisgoal.news), a restart its one line (jarvisrestart)
         if ev == "approved" and e.get("decidedBy") == AUTO_BY:
             ev = "auto"  # F5c: Jarvis's own step, never "Lukáš řekl ano"
         if ev in ("unread", "unread-again"):

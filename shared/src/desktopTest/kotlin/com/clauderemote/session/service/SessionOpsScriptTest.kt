@@ -124,7 +124,7 @@ class SessionOpsScriptTest {
             for (mode in ClaudeMode.entries) for (model in ClaudeModel.entries) add(listOf("/home/u/p", mode.name, model.name, sid, "1", "acc"))
             add(listOf("/home/u/my proj's", "YOLO", "OPUS", sid, "0", ""))
             add(listOf("~", "NORMAL", "DEFAULT", "", "0", "default"))
-            add(listOf("~/x y", "AUTO", "SONNET", sid, "1", "lukas@kontexta.cz"))
+            add(listOf("~/x y", "AUTO", "SONNET", sid, "1", "libor@korvetta.xx"))
             add(listOf("~/", "YOLO", "LOCAL", sid, "0", "a'b"))
         }
         val script = buildString {

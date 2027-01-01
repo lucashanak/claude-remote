@@ -17,6 +17,8 @@ import com.clauderemote.session.service.RemoteExec
 import com.clauderemote.session.service.StatusService
 import com.clauderemote.storage.FakeKeyValueStore
 import com.clauderemote.storage.ServerStorage
+import com.clauderemote.ui.components.CRStatus
+import com.clauderemote.voice.assistant.*
 import com.jcraft.jsch.Channel
 import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.FakeSession
@@ -47,7 +49,57 @@ internal object GalleryData {
     val servers = listOf(atlas, borealis)
     val manyServers = listOf(atlas, borealis, longServer) + (1..5).map { SshServer(id = "srv-n$it", name = "uzel-$it", host = "uzel$it.example.net", username = "dev") }
 
-    val opus = ClaudeAccount("default", "jana@priklad.cz", "Příklad s.r.o.", "team", true, now + 40 * 24 * 60 * MIN)
+    // ---- the voice assistant ----
+    val voiceChat = (1..6).flatMap { n ->
+        listOf(
+            com.clauderemote.session.transcript.TranscriptEntry.UserPrompt("u$n", null, "zkus ještě variantu $n"),
+            com.clauderemote.session.transcript.TranscriptEntry.AssistantText("a$n", null, "Košík se teď ukládá i po přihlášení. Testy prošly, zbývá zkontrolovat, jak se chová na mobilu při otočení obrazovky a s otevřenou klávesnicí.", null),
+        )
+    }
+    const val VOICE_SAID = "zítra v deset mi připomeň zavolat do tiskárny, eshopu řekni ať opraví košík na mobilu a ulož si, že letáky chceme na matný papír"
+    val voiceTargets = listOf(
+        VoiceTarget("claude-atlas-eshop", "eshop", CRStatus.Ready), VoiceTarget("claude-atlas-korvetta", "korvetta", CRStatus.Working),
+        VoiceTarget("claude-atlas-fakturace", "fakturace s velmi dlouhým názvem projektu", CRStatus.Approval), VoiceTarget("claude-atlas-blog", "blog", CRStatus.Disconnected),
+    )
+    private fun day(n: Int, h: Int, m: Int = 0) = VoiceTime.ms(VoiceTime.date(now).plusDays(n.toLong()), java.time.LocalTime.of(h, m))
+    private fun voiceItem(id: String, kind: VoiceKind, text: String, state: VoiceItemState = VoiceItemState.WAITING) = VoiceItem(id, kind, text, state = state)
+    val voiceMessage = VoiceDictation("d2", "eshopu řekni ať opraví košík na mobilu", VoiceSort.SORTED, listOf(
+        voiceItem("m", VoiceKind.PROMPT, "Oprav košík na mobilu: tlačítko Pokračovat je pod klávesnicí.").copy(session = "claude-atlas-eshop", sessionLabel = "eshop"),
+    ), now)
+    val voiceCard = VoiceDictation("d1", VOICE_SAID, VoiceSort.SORTED, listOf(
+        voiceItem("r", VoiceKind.REMINDER, "Zavolat do tiskárny", VoiceItemState.SAVED).copy(whenMs = day(1, 10)),
+        voiceItem("n", VoiceKind.NOTE, "Letáky chceme na matný papír.", VoiceItemState.SAVED),
+        voiceMessage.items.single(),
+        voiceItem("j", VoiceKind.JARVIS, "Zjisti, která session dělá na letácích."),
+        voiceItem("u", VoiceKind.TODO, "Objednat obálky", VoiceItemState.UNDONE),
+    ), now)
+    val voiceNoTime = VoiceDictation("d3", "připomeň mi poslat fakturu", VoiceSort.SORTED, listOf(voiceItem("w", VoiceKind.REMINDER, "Poslat fakturu").copy(needs = VoiceNeeds.WHEN)), now)
+    val voiceNoSession = VoiceDictation("d4", "řekni tomu projektu ať pustí testy", VoiceSort.SORTED, listOf(
+        voiceItem("s", VoiceKind.PROMPT, "Pusť testy a napiš, co spadlo.").copy(needs = VoiceNeeds.SESSION, candidates = voiceTargets.take(3).map { VoiceSession(it.name, it.label) }),
+    ), now)
+    val voiceUnsorted = VoiceDictation("d5", VOICE_SAID, VoiceSort.UNSORTED, listOf(voiceItem("x", VoiceKind.UNSORTED, VOICE_SAID)), now - 50 * MIN)
+    val voiceBlocked = VoiceDictation("d6", "schval to ve fakturaci", VoiceSort.BLOCKED, emptyList(), now)
+    val voiceOpen = VoiceDictation("d7", "otevři eshop", VoiceSort.SORTED, listOf(voiceItem("o", VoiceKind.OPEN, "Otevřít eshop").copy(session = "claude-atlas-eshop", sessionLabel = "eshop")), now)
+    val voiceOverview = VoiceOverview(
+        enabled = true, nowMs = now,
+        todos = listOf(
+            VoiceTodo("t1", "Poslat účetní podklady za prosinec", day(-1, 0), true, false, now - 3 * 24 * 60 * MIN, null),
+            VoiceTodo("t2", "Projít nabídku na nový web a napsat, co v ní chybí", day(0, 0), true, false, now - 24 * 60 * MIN, null),
+            VoiceTodo("t3", "Zavolat kvůli sálu", day(0, 23, 45), false, false, now - 60 * MIN, null),
+            VoiceTodo("t4", "Vymyslet název pro podzimní kampaň", null, false, false, now - 5 * 24 * 60 * MIN, null),
+            VoiceTodo("t5", "Objednat vizitky", day(6, 0), true, false, now - 4 * 24 * 60 * MIN, null),
+            VoiceTodo("t6", "Koupit kabel k monitoru", null, false, true, now - 6 * 24 * 60 * MIN, now - 26 * 60 * MIN),
+        ),
+        reminders = listOf(VoiceReminder("r1", "Vyzvednout balík", day(0, 23, 50), "open"), VoiceReminder("r2", "Zavolat do tiskárny", day(1, 10), "open")),
+        inbox = listOf(voiceMessage, voiceUnsorted),
+        notes = listOf(
+            VoiceNote("n1", "Letáky chceme na matný papír, formát A5.", now - 5 * MIN, VoiceNoteState.PENDING, null),
+            VoiceNote("n2", "Na příští schůzce ukázat, jak dlouho trvá odpověď při pomalém připojení.", now - 20 * 60 * MIN, VoiceNoteState.WRITTEN, "https://wiki.example.org/doc/hlasove-poznamky"),
+            VoiceNote("n3", "Kniha o rozhodování, doporučil soused.", now - 3 * 24 * 60 * MIN, VoiceNoteState.FAILED, null),
+        ),
+    )
+
+    val opus = ClaudeAccount("default", "jana@priklad.xx", "Příklad s.r.o.", "team", true, now + 40 * 24 * 60 * MIN)
     val second = ClaudeAccount("petr-example.org", "petr@example.org", "", "max", false, now + 3 * 24 * 60 * MIN)
     val third = ClaudeAccount(
         "velmi.dlouha.adresa.uzivatele", "velmi.dlouha.adresa.uzivatele@oddeleni-vyvoje.example.com",
@@ -179,10 +231,10 @@ internal object GalleryData {
     val jarvisWatches = """[{"id":"w1","kind":"stop","target":"platby","state":"open","created":${ago(15)}},{"id":"w2","kind":"usage","acctName":"petr","below":20,"state":"open","created":${ago(70)}}]"""
     val jarvisProposals = """[
       {"id":"m-1","kind":"mail","target":"${sessions[1].tmuxSessionName}","title":"Zpráva","detail":"Než budeš pokračovat, ulož rozdělanou práci a pusť testy plateb. Výsledek mi napiš jednou větou.","created":${ago(3)},"expires":${now + 7 * MIN}},
-      {"id":"x-1","kind":"close","target":"${sessions[3].tmuxSessionName}","title":"Zavřít překlad článků: hotovo, čistý strom.","detail":"účet jana@priklad.cz · poslední práce před 2 dny","created":${ago(9)},"expires":${now + 1 * MIN}}]""" +
+      {"id":"x-1","kind":"close","target":"${sessions[3].tmuxSessionName}","title":"Zavřít překlad článků: hotovo, čistý strom.","detail":"účet jana@priklad.xx · poslední práce před 2 dny","created":${ago(9)},"expires":${now + 1 * MIN}}]""" +
         "\n__cr_mail__\n{\"off\":false,\"messages\":[]}\n__cr_now__ $now\n"
-    val jarvisAccount = """{"slot":"default","email":"jana@priklad.cz","fiveHour":42,"sevenDay":71,"autopick":"on",""" +
-        """"candidates":[{"slot":"default","email":"jana@priklad.cz","fiveHour":42,"sevenDay":71,"ageS":60},{"slot":"petr-example.org","email":"petr@example.org","fiveHour":5,"sevenDay":18,"ageS":1900}],""" +
+    val jarvisAccount = """{"slot":"default","email":"jana@priklad.xx","fiveHour":42,"sevenDay":71,"autopick":"on",""" +
+        """"candidates":[{"slot":"default","email":"jana@priklad.xx","fiveHour":42,"sevenDay":71,"ageS":60},{"slot":"petr-example.org","email":"petr@example.org","fiveHour":5,"sevenDay":18,"ageS":1900}],""" +
         """"lastSwitch":{"at":${ago(300)},"from":"petr-example.org","to":"default","why":"docházel týdenní limit"}}"""
 
     val terminalText = """

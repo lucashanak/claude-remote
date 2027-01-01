@@ -1,10 +1,10 @@
 package com.clauderemote.session.service
 
 import com.clauderemote.testsupport.LiveFileCanary
+import com.clauderemote.testsupport.SideBySide
 import com.clauderemote.testsupport.safeDeleteTree
 import java.io.File
 import java.nio.file.Files
-import java.nio.file.attribute.PosixFilePermissions
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -32,9 +32,17 @@ class FavoriteCommandsShellTest {
         fun lines(): List<String> = if (file.exists()) file.readText(Charsets.UTF_8).lines().dropLast(1) else emptyList()
     }
 
-    private fun exe(file: File, text: String) = file.apply {
-        parentFile.mkdirs(); writeText(text)
-        Files.setPosixFilePermissions(toPath(), PosixFilePermissions.fromString("rwxr-xr-x"))
+    private fun exe(file: File, text: String) = SideBySide.writeExecutable(file, text)
+
+    /** Someone holds [lock] for up to [seconds]: returns once the lock is really taken. */
+    private fun World.holdLock(env: LiveFileCanary.GuardEnv, lock: File, seconds: Int): Process {
+        val holder = env.start(ProcessBuilder("flock", "-x", lock.path, "sleep", "$seconds"))
+        val end = System.nanoTime() + 10_000_000_000
+        while (ProcessBuilder("flock", "-n", "-x", lock.path, "true").start().waitFor() == 0) {
+            check(System.nanoTime() < end) { "nobody took ${lock.path}" }
+            Thread.sleep(10)
+        }
+        return holder
     }
 
     /**
@@ -198,14 +206,14 @@ class FavoriteCommandsShellTest {
         }
     }
 
-    @Test fun aWriteThatCannotTakeTheLockAnswersNothing() {
+    @Test fun aWriteThatCannotTakeTheLockAnswersNothing() = slow.await("aWriteThatCannotTakeTheLockAnswersNothing")
+    private fun aWriteThatCannotTakeTheLockAnswersNothingCase() {
         world { env ->
             dir.mkdirs()
             file.writeText("x $token\n")
             val lock = File(dir, "favorites.lock").also { it.writeText("") }
             // someone holds the lock longer than a write waits for it (3 s)
-            val holder = env.start(ProcessBuilder("flock", "-x", lock.path, "sleep", "6"))
-            Thread.sleep(300)
+            val holder = holdLock(env, lock, 6)
             val r = run(env, ManifestCommands.favoriteWrite("y $token", add = true))
             holder.destroy()
             assertNull(ManifestCommands.parseFavoriteAck(r.out), "no ack without the write: ${r.out}")
@@ -257,8 +265,7 @@ class FavoriteCommandsShellTest {
             dir.mkdirs()
             file.writeText("old $token\n")
             val lock = File(dir, "favorites.lock").also { it.writeText("") }
-            val holder = env.start(ProcessBuilder("flock", "-x", lock.path, "sleep", "6"))
-            Thread.sleep(300)
+            val holder = holdLock(env, lock, 6)
             val r = run(env, ManifestCommands.renameSession("old $token", "new $token"))
             holder.destroy()
             assertEquals(0, r.rc, "the rename's status is tmux's")
@@ -276,8 +283,7 @@ class FavoriteCommandsShellTest {
             dir.mkdirs()
             file.writeText("old $token\n")
             val lock = File(dir, "favorites.lock").also { it.writeText("") }
-            val holder = env.start(ProcessBuilder("flock", "-x", lock.path, "sleep", "8"))
-            Thread.sleep(300)
+            val holder = holdLock(env, lock, 8)
             val t0 = System.nanoTime()
             val r = run(env, ManifestCommands.renameSession("old $token", "new $token"))
             val ms = (System.nanoTime() - t0) / 1_000_000
@@ -534,14 +540,14 @@ class FavoriteCommandsShellTest {
      * second claude. The check under the held lock answers neither renamed nor not-renamed (not known: asked again).
      * D18: the rename went through and only the tombstone was skipped.
      */
-    @Test fun aRenameThatCannotTakeTheSessionsLockRenamesNothing() {
+    @Test fun aRenameThatCannotTakeTheSessionsLockRenamesNothing() = slow.await("aRenameThatCannotTakeTheSessionsLockRenamesNothing")
+    private fun aRenameThatCannotTakeTheSessionsLockRenamesNothingCase() {
         world { env ->
             dir.mkdirs()
             val o = "o-$token"; val n = "n-$token"
             statefulTmux(o)
             val lock = File(dir, "sessions.lock").also { it.writeText("") }
-            val holder = env.start(ProcessBuilder("flock", "-x", lock.path, "sleep", "15"))
-            Thread.sleep(300)
+            val holder = holdLock(env, lock, 15)
             try {
                 val r = run(env, ManifestCommands.renameSession(o, n))
                 assertFalse(ManifestCommands.renameLanded(r.out), "renamed without the lock: ${r.out}")
@@ -591,7 +597,8 @@ class FavoriteCommandsShellTest {
      * (`timeout 3`); the run-out (124) is no answer: the check says neither renamed nor not-renamed. A hanging
      * `rename-session` is NOT cut off (a stalled server renames late — the rename waits for it, with its tombstone).
      */
-    @Test fun aHungTmuxUnderTheLockIsCutOffAndIsNoAnswer() {
+    @Test fun aHungTmuxUnderTheLockIsCutOffAndIsNoAnswer() = slow.await("aHungTmuxUnderTheLockIsCutOffAndIsNoAnswer")
+    private fun aHungTmuxUnderTheLockIsCutOffAndIsNoAnswerCase() {
         world { env ->
             dir.mkdirs()
             val o = "o-$token"; val n = "n-$token"
@@ -650,5 +657,16 @@ class FavoriteCommandsShellTest {
             assertTrue(dir.listFiles()!!.none { it.name.startsWith("favorites.tmp.") }, "${dir.list()!!.toList()}")
             assertTrue(ManifestCommands.favoriteWrite("x", add = true).contains("mktemp \"\$D/favorites.tmp.XXXXXX\""), "an unpredictable temp name")
         }
+    }
+
+    companion object {
+        /** The cases that wait out a script's own limit of several seconds; each has its own server and HOME. */
+        private val slow = SideBySide(
+            "aHungTmuxUnderTheLockIsCutOffAndIsNoAnswer" to { FavoriteCommandsShellTest().aHungTmuxUnderTheLockIsCutOffAndIsNoAnswerCase() },
+            "aRenameThatCannotTakeTheSessionsLockRenamesNothing" to { FavoriteCommandsShellTest().aRenameThatCannotTakeTheSessionsLockRenamesNothingCase() },
+            "aWriteThatCannotTakeTheLockAnswersNothing" to { FavoriteCommandsShellTest().aWriteThatCannotTakeTheLockAnswersNothingCase() },
+        )
+
+        @JvmStatic @org.junit.AfterClass fun finishSlow() = slow.finish()
     }
 }

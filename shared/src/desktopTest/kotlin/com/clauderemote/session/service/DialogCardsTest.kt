@@ -279,6 +279,117 @@ class DialogCardsTest {
         assertEquals<DialogCardState?>(Gone, r.now)
     }
 
+    /** With the text in it the question reads otherwise; it is still the one nobody knows the answer went to. */
+    @Test fun anUncertainOwnAnswerIsNotOfferedAgain() {
+        val typed = shown("question-own-answer-typed", "qtext", event = "ask 1")
+        for (state in listOf(typed, null)) rig { r ->
+            r.screen = shown("question", "q", event = "ask 1"); r.look()
+            r.reply = { DialogScript.Reply(DialogOutcome.MAYBE, state) }
+            r.tap(DialogAct.Say(4, "vlastni"))
+            assertEquals(Phase.MAYBE, r.open.phase)
+            r.screen = typed; advanceTimeBy(5_100); runCurrent()
+            assertEquals(Phase.MAYBE to typed.token, r.open.phase to r.open.token)
+            r.tap(DialogAct.Pick(4)); r.tap(DialogAct.Pick(1)); r.tap(DialogAct.No)
+            assertEquals(1, r.steps.size)
+            r.screen = shown("question-own-answer-typed", "qtext", event = "ask 2"); advanceTimeBy(5_100); runCurrent()
+            assertEquals(Phase.IDLE, r.open.phase, "a new question")
+        }
+        rig { r ->
+            r.screen = shown("question", "q", event = "ask 1"); r.look()
+            r.reply = { DialogScript.Reply(DialogOutcome.MAYBE, null) }
+            r.tap(DialogAct.Say(4, "vlastni"))
+            r.screen = DialogScript.State(DialogToken("ask 1", "%1:2", "n-n-0-100x40"), false, DialogFixtures.kind("question"), DialogFixtures.ansi("question").replace("Jakou barvu", "Jinou barvu"))
+            advanceTimeBy(5_100); runCurrent()
+            assertTrue("Jinou" in assertIs<DialogView.Question>(r.open.view).question)
+            assertEquals(Phase.IDLE, r.open.phase, "it asks something else: the answer went")
+        }
+    }
+
+    /** An arrow went and the step ended there: the pointer is no part of the print, the dialog is the same. */
+    /** The text went from the terminal before the script looked again: what stands there now is a new dialog. */
+    @Test fun aTypedTextDoesNotHoldTheNextDialog() = rig { r ->
+        r.screen = shown("question", "q", event = "ask 1"); r.look()
+        r.screen = shown("many", "m", event = "ask 2")
+        r.reply = { DialogScript.Reply(DialogOutcome.TYPED, r.screen) }
+        r.tap(DialogAct.Say(4, "vlastni"))
+        assertEquals(Phase.IDLE to r.screen?.token, r.open.phase to r.open.token)
+        assertEquals(null, r.open.message, "the text is no longer there")
+        advanceTimeBy(5_100); runCurrent()
+        assertEquals(Phase.IDLE, r.open.phase)
+        r.tap(DialogAct.Toggle(1))
+        assertEquals(2, r.steps.size, "it can be answered")
+    }
+
+    /** An event after the text went in: with the text in it the dialog is still the held one. */
+    @Test fun aTypedTextIsHeldAfterANewerEventToo() = rig { r ->
+        r.screen = shown("question", "q", event = "ask 1"); r.look()
+        r.screen = shown("question-own-answer-typed", "qtext", event = "ask 1")
+        r.reply = { DialogScript.Reply(DialogOutcome.TYPED, r.screen) }
+        r.tap(DialogAct.Say(4, "vlastni"))
+        r.screen = shown("question-own-answer-typed", "qtext", event = "perm 2"); advanceTimeBy(5_100); runCurrent()
+        assertEquals(Phase.TYPED to "perm 2", r.open.phase to r.open.token.event)
+    }
+
+    /** The server lets a second No go after a while; the card has to offer it. */
+    @Test fun afterAnUncertainNoAnotherNoIsLeft() = rig { r ->
+        r.look()
+        r.reply = { DialogScript.Reply(DialogOutcome.MAYBE, r.screen) }
+        r.tap(DialogAct.No)
+        assertEquals(Phase.STUCK to DialogOutcome.MAYBE.message, r.open.phase to r.open.message)
+        r.tap(DialogAct.Yes)
+        assertEquals(1, r.steps.size)
+        r.tap(DialogAct.No)
+        assertEquals(2, r.steps.size)
+    }
+
+    @Test fun aRefusedNoGivesTheChoicesOfAHeldQuestionNotBack() = rig { r ->
+        r.screen = shown("question", "q", event = "ask 1"); r.look()
+        r.screen = shown("question-own-answer-typed", "qtext", event = "ask 1")
+        r.reply = { DialogScript.Reply(DialogOutcome.UNMOVED, r.screen) }
+        r.tap(DialogAct.Say(4, "vlastni"))
+        assertEquals(Phase.STUCK, r.open.phase)
+        r.reply = { DialogScript.Reply(DialogOutcome.BUSY, r.screen) }
+        r.tap(DialogAct.No)
+        assertEquals(2, r.steps.size); assertEquals(Phase.STUCK to DialogOutcome.BUSY.message, r.open.phase to r.open.message)
+        advanceTimeBy(5_100); runCurrent()
+        assertEquals(Phase.STUCK, r.open.phase)
+        r.tap(DialogAct.Pick(1))
+        assertEquals(2, r.steps.size, "no other answer")
+    }
+
+    /** What makes a question with another text the held one: its pane, event, header, question and tabs, and not the ticks of the tabs. */
+    @Test fun aHeldQuestionIsToldByAllThatItAsks() {
+        fun check(want: Phase, what: String, fixture: String = "three-1", pane: String = "%1:2", old: String = "", new: String = "") = rig { r ->
+            r.screen = shown(fixture, "q", event = "ask 1"); r.look()
+            r.reply = { DialogScript.Reply(DialogOutcome.MAYBE, null) }
+            r.tap(DialogAct.Pick(1))
+            assertEquals(Phase.MAYBE, r.open.phase)
+            assertTrue(old in DialogFixtures.ansi(fixture), what)
+            r.screen = DialogScript.State(DialogToken("ask 1", pane, "n-n-0-100x40"), false, DialogFixtures.kind(fixture), DialogFixtures.ansi(fixture).replaceFirst(old, new))
+            advanceTimeBy(5_100); runCurrent()
+            assertIs<DialogView.Question>(r.open.view, what)
+            assertEquals(want, r.open.phase, what)
+        }
+        check(Phase.MAYBE, "the same with another print")
+        check(Phase.MAYBE, "a tick on a tab", old = " Barva ", new = " Barva ✔ ")
+        check(Phase.IDLE, "another pane", pane = "%1:3")
+        check(Phase.IDLE, "another header", fixture = "question", old = "Barva", new = "Tvar")
+        check(Phase.IDLE, "another tab", old = "Platformy", new = "Systemy")
+        check(Phase.IDLE, "another tab is open", old = "\u001B[1;7m Barva \u001B[0m  Platformy ", new = " Barva  \u001B[1;7m Platformy \u001B[0m ")
+    }
+
+    @Test fun aChoiceThatEndedAfterAnArrowIsNotOfferedAgain() = rig { r ->
+        r.screen = state("question", "ask 1"); r.look()
+        r.reply = { DialogScript.Reply(DialogOutcome.MAYBE, r.screen) }
+        r.tap(DialogAct.Pick(2))
+        r.tap(DialogAct.Pick(2)); r.tap(DialogAct.No)
+        advanceTimeBy(5_100); runCurrent()
+        assertEquals(Phase.MAYBE to 1, r.open.phase to r.steps.size)
+        assertEquals(RefuseReason.MAYBE_SENT.message, r.open.message)
+        r.screen = state("three-2", "ask 1"); advanceTimeBy(5_100); runCurrent()
+        assertEquals(Phase.IDLE, r.open.phase, "the next question of the same event")
+    }
+
     /** A tick closes nothing: when it did not move, the next one may. */
     @Test fun aTickThatDidNotMoveCanBeTriedAgain() = rig { r ->
         r.screen = state("many", "ask 1"); r.look()
@@ -458,6 +569,28 @@ class DialogCardsTest {
         val z = ByteArrayOutputStream().also { o -> GZIPOutputStream(o).use { it.write(DialogFixtures.ansi(fixture).toByteArray()) } }
         return (if (outcome == null) "" else "CR_DLG SENDING\nCR_DLG $outcome\n") + "CR_DLG EV $event\nCR_DLG PANE %1:2\nCR_DLG FP $fixture\nCR_DLG MODE 0\n" +
             "CR_DLG KIND ${DialogFixtures.kindLine(fixture)}\nCR_DLG SCREEN\n${java.util.Base64.getEncoder().encodeToString(z.toByteArray())}\n"
+    }
+
+    /** An answer checks the dialog it goes to; what the tab's old shell may still deliver would land in the next one. */
+    @Test fun noAnswerGoesOutWhileTheOldShellMayStillType() = app { a ->
+        val replies = Collections.synchronizedList(mutableListOf<String>())
+        a.control.replyExecOverride = { _, cmd -> replies += cmd; "CR_REPLY SENT\n\n__CR_END__0" }
+        a.says = { printed(DialogOutcome.SENT, "box", "perm 1") }
+        val token = DialogToken("perm 1", "%1:2", "bash")
+        var closed = false
+        a.registry.transportPool("srv").closing(
+            com.clauderemote.connection.ServerTransportPool.Target("another tab", a.tmux), com.jcraft.jsch.FakeSession(),
+        ) { closed }
+        try {
+            assertEquals(DialogOutcome.OLD_INPUT, a.control.dialogStep(a.sid, token, DialogAct.Yes).outcome)
+            for (approve in listOf(true, false)) {
+                assertEquals(RefuseReason.OLD_INPUT, a.control.sendCheckedReply(a.sid, ServerExpectation.Idle, "y", approve = approve))
+            }
+            assertTrue(a.execs.isEmpty() && replies.isEmpty(), "nothing ran")
+        } finally { closed = true }
+        assertEquals(DialogOutcome.SENT, a.control.dialogStep(a.sid, token, DialogAct.Yes).outcome)
+        assertEquals(null, a.control.sendCheckedReply(a.sid, ServerExpectation.Idle, "text"))
+        assertEquals(1, replies.size)
     }
 
     /** The plain case: the chat is open, the hook comes and then the detector's sighting. The card's answer needs neither's key. */

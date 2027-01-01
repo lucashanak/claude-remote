@@ -1,7 +1,7 @@
 package com.clauderemote.session
 
 /**
- * Snapshot of the bottom rows of the rendered terminal screen, including
+ * Snapshot of the rendered terminal screen, or of its [bottom] rows, including
  * per-cell foreground color info so [ScreenStateClassifier] can distinguish
  * Claude's working indicator (dark red) from idle chat content.
  *
@@ -9,11 +9,19 @@ package com.clauderemote.session
  * Android, EDT on Swing) and consumed by the shared classifier.
  */
 class ScreenStateSnapshot(
-    /** Rows ordered top-to-bottom of the VISIBLE viewport tail. */
+    /** Rows of the VISIBLE viewport, top to bottom. */
     val rows: List<RowSnapshot>,
     /** Total column count of the underlying screen (for sanity / debugging). */
     val cols: Int,
-)
+    /** The row of [rows] the cursor is in; negative = not known, or above them. */
+    val cursorRow: Int = -1,
+) {
+    /** Of the lowest [n] rows only. */
+    fun bottom(n: Int): ScreenStateSnapshot {
+        val above = (rows.size - n).coerceAtLeast(0)
+        return if (above == 0) this else ScreenStateSnapshot(rows.drop(above), cols, cursorRow - above)
+    }
+}
 
 class RowSnapshot(
     /** Plain text of the row, padded with spaces to column width. */

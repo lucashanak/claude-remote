@@ -156,9 +156,27 @@ class VelinScreenTest {
         }
     }
 
-    /** VELI-13: the conversation below keeps at least the other half, lying on its side too. */
+    /** On a phone lying on its side the conversation stands beside, and a proposal shows with its buttons. */
+    @Test fun aProposalIsWholeOnAPhoneLyingOnItsSide() {
+        val tabs = D.sessions + D.jarvis
+        rig.show(tabs, D.activities)
+        GalleryRig.flow<JarvisFeed>(rig.orch.jarvisAlerts.state).value = JarvisFeed(alive = true, serverId = D.atlas.id)
+        SceneRig.run(852, 393, content = {
+            VelinScreen(tabs, emptyList(), false, rig.orch, emptyMap(), {}, {}, {}, {}, {}, null, initialTab = VelinTab.JARVIS, replies = replies)
+        }) {
+            awaitShown("Zahodit")
+            frames(40)
+            val upper = nodes().filter { it.config.contains(SemanticsProperties.VerticalScrollAxisRange) }.minBy { it.positionInRoot.x }
+            assertTrue(upper.size.width < 426, "beside the conversation: ${upper.size}")
+            val button = find("Zahodit").first()
+            assertTrue(button.positionInRoot.y + button.size.height <= upper.positionInRoot.y + upper.size.height, "${button.boundsInRoot} in ${upper.boundsInRoot}")
+            assertTrue(button.boundsInRoot.height >= button.size.height, "cut off: ${button.boundsInRoot}")
+        }
+    }
+
+    /** VELI-13: standing up, the conversation below keeps at least the other half. */
     @Test fun theUpperPartTakesHalfOfTheHeightAtMost() {
-        for ((w, h) in listOf(852 to 393, 393 to 852, 500 to 1600)) {
+        for ((w, h) in listOf(393 to 852, 500 to 1600)) {
             val tabs = D.sessions + D.jarvis
             rig.show(tabs, D.activities)
             GalleryRig.flow<JarvisFeed>(rig.orch.jarvisAlerts.state).value = JarvisFeed(alive = true, serverId = D.atlas.id)

@@ -25,7 +25,7 @@ class TmuxGoneSessionShellTest {
     private val sock = File(root, "s").apply { mkdirs() }
     private val gone = "claude-server-a"
     private val near = "claude-server-a--x"
-    private val sid = "573641f8-f3de-48dc-9a85-51df9bceeb9f"
+    private val sid = "aa000001-0000-4000-8000-000000000001"
     private val account = "acc"
     private val reqId = "sw-20261207T071000-3f9a"
     private val typed = File(root, "typed")
@@ -37,7 +37,7 @@ class TmuxGoneSessionShellTest {
     }
 
     init {
-        write(".claude-remote/accounts/$account/.claude.json", """{"oauthAccount":{"emailAddress":"a@x.cz"}}""")
+        write(".claude-remote/accounts/$account/.claude.json", """{"oauthAccount":{"emailAddress":"a@x.xx"}}""")
         write(".claude-remote/accounts/$account/projects/p/$sid.jsonl", "{}\n")
         write(".claude-remote/jarvis/accounts", "$account\n")
         write(".cache/claude-remote/events", listOf(gone, near).joinToString("") { "claude-remote-ev stop ${b64(it)} 1796611861223 1 \n" })
@@ -90,7 +90,9 @@ class TmuxGoneSessionShellTest {
 
     @Test fun aReplyToADeadSessionNeverReachesItsNeighbour() {
         refused("CR_REPLY NOPANE", ReplyGuard.serverCommand(gone, ServerExpectation.Idle, "ahoj"))
-        assertTrue(sh(ReplyGuard.serverCommand(near, ServerExpectation.Idle, "ahoj")).endsWith("CR_REPLY SENT"))
+        write("box", "${"─".repeat(40)}\n❯\u00A0") // what the tty echoes lands in the box
+        sh("cat box > \"\$(tmux display-message -p -t '=$near:' '#{pane_tty}')\"")
+        assertEquals("CR_REPLY SENDING\nCR_REPLY SENT", sh(ReplyGuard.serverCommand(near, ServerExpectation.Idle, "ahoj")))
         val deadline = System.currentTimeMillis() + 5_000
         while (!typed.exists() && System.currentTimeMillis() < deadline) Thread.sleep(50)
         assertEquals("ahoj\n", typed.readText())

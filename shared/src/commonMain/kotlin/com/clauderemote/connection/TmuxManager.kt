@@ -1,9 +1,14 @@
 package com.clauderemote.connection
 
+import com.clauderemote.model.SshServer
 import com.clauderemote.model.TmuxSession
+import com.clauderemote.session.service.crp.layer.CrpFirst
+import com.clauderemote.session.service.crp.layer.ProbeAnswers
+import com.clauderemote.session.service.crp.layer.TaggedExec
 import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.Session
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 
 object TmuxManager {
@@ -21,40 +26,57 @@ object TmuxManager {
     }
 
     /**
-     * List existing tmux sessions on the remote server.
+     * The command of [scanSessions]. `-u`: exec channels carry no locale, and a non-UTF-8 tmux client gets
+     * every non-ASCII character in a session name replaced with '_'. See the
+     * long note in SessionOrchestrator.serverHasOtherLiveSession.
      */
-    suspend fun listSessions(session: Session): List<TmuxSession> = withContext(Dispatchers.IO) {
-        try {
-            // `-u`: exec channels carry no locale, and a non-UTF-8 tmux client gets
-            // every non-ASCII character in a session name replaced with '_'. See the
-            // long note in SessionOrchestrator.serverHasOtherLiveSession.
-            val output = execCommand(session, "tmux -u list-sessions -F '#{session_name}|#{session_windows}|#{session_attached}|#{session_created}|#{session_activity}' 2>/dev/null")
-            if (output.isBlank()) return@withContext emptyList()
+    internal fun listSessionsCommand(): String =
+        "tmux -u list-sessions -F '#{session_name}|#{session_windows}|#{session_attached}|#{session_created}|#{session_activity}' 2>/dev/null"
 
-            output.lines().filter { it.isNotBlank() }.mapNotNull { line ->
-                val parts = line.split("|")
-                // Still `>= 4`: the activity field is additive, so a server
-                // whose tmux doesn't emit it (or a line from an older format)
-                // yields a session with lastActivity = 0 instead of vanishing
-                // from the list entirely.
-                if (parts.size >= 4) {
-                    TmuxSession(
-                        name = parts[0],
-                        windows = parts[1].toIntOrNull() ?: 0,
-                        attached = parts[2] == "1",
-                        created = parts[3],
-                        lastActivity = parts.getOrNull(4)?.trim()?.toLongOrNull() ?: 0L,
-                    )
-                } else null
+    /** The whole [scanSessions] over crd. */
+    private const val SCAN_MS = 10_000L
+
+    /**
+     * How a listing over crd reads: one without any session, without one of [open] (the names of this device's tabs there),
+     * or unreadable ([names] = null) says nothing by itself. A daemon in another tmux environment lists nothing of a server
+     * full of sessions, so Stage A is asked before anyone acts on it.
+     */
+    private fun lacking(open: Set<String>, names: (String) -> Set<String>?): ProbeAnswers {
+        fun whole(out: String): Boolean = names(out)?.let { it.isNotEmpty() && it.containsAll(open) } == true
+        return ProbeAnswers(negative = { !whole(it) }, positive = ::whole)
+    }
+
+    /**
+     * The tmux sessions of [server]; [open] = the names of this device's tabs there, read before the call. null or an
+     * exception = no answer, which also is a listing over crd that lacked something and could not be confirmed. Without
+     * that, a command that fails on a transport that stands still reads as "no sessions".
+     */
+    internal suspend fun scanSessions(server: SshServer, open: Set<String>): List<TmuxSession>? {
+        val cmd = listSessionsCommand()
+        val answers = lacking(open) { out -> parseSessionLines(out.lines()).map { it.name }.toSet() }
+        var unconfirmed = false
+        return CrpFirst.read(
+            server.id, tag = TaggedExec.SESS_LIST, cmd = cmd, totalMs = SCAN_MS,
+            negative = ProbeAnswers(negative = { out -> answers.negative(out).also { unconfirmed = it } }, positive = answers.positive),
+        ) { leftMs ->
+            CrpFirst.within(leftMs, SCAN_MS) {
+                SshSessionHelper.withSession(server, minOf(5_000, leftMs).toInt()) { sess ->
+                    withContext(Dispatchers.IO) {
+                        try {
+                            execCommand(sess, cmd, CrpFirst.openMs(leftMs, 5_000)) { runInterruptible { it.bufferedReader().readText() } }
+                        } catch (e: Exception) {
+                            if (unconfirmed) throw e
+                            ""
+                        }
+                    }
+                }
             }
-        } catch (e: Exception) {
-            emptyList()
-        }
+        }?.let { parseSessionLines(it.lines()) }
     }
 
     /**
      * What a FRESH launch must not be named (V15): the server's tmux sessions and the names in its restore manifest
-     * (`sessions.json`: a session another device runs that is not back yet after a reboot, R2). Unlike [listSessions]
+     * (`sessions.json`: a session another device runs that is not back yet after a reboot, R2). Unlike [scanSessions]
      * a failure THROWS — an exec that did not run to its end never reads as "no sessions" (M2). No tmux server is an
      * answer (no sessions); an unreadable manifest only drops the manifest's names. The read is interruptible, so the
      * caller's timeout really ends it (K4-2); the channel's OPEN is not (K5-1, see [listForFreshName]). The server ends
@@ -103,7 +125,27 @@ object TmuxManager {
         return FreshNameListing(sessions, manifestNames)
     }
 
-    suspend fun listForFreshName(session: Session): FreshNameListing = withContext(Dispatchers.IO) {
+    /**
+     * The [FreshNameListing] of [server] within [totalMs], over crd first; [open] as in [scanSessions]. Throws when nobody
+     * answered. [allowFresh] false = never a handshake of its own.
+     */
+    internal suspend fun freshNameListing(server: SshServer, open: Set<String>, totalMs: Long, allowFresh: Boolean): FreshNameListing {
+        val out = CrpFirst.read(
+            server.id, tag = TaggedExec.SESS_LIST, cmd = freshNameListingCommand(), totalMs = totalMs,
+            negative = lacking(open) { out ->
+                try { parseFreshNameListing(out).sessions.map { it.name }.toSet() } catch (_: java.io.IOException) { null }
+            },
+        ) { leftMs ->
+            CrpFirst.within(leftMs, totalMs) {
+                SshSessionHelper.withSession(server, minOf(10_000, leftMs).toInt(), allowFresh) { sess -> freshNameOutput(sess, leftMs) }
+            }
+        }
+        return parseFreshNameListing(out ?: throw java.io.IOException("no answer to the tmux listing"))
+    }
+
+    suspend fun listForFreshName(session: Session): FreshNameListing = parseFreshNameListing(freshNameOutput(session))
+
+    private suspend fun freshNameOutput(session: Session, leftMs: Long = Long.MAX_VALUE): String = withContext(Dispatchers.IO) {
         val channel = session.openChannel("exec") as ChannelExec
         channel.setCommand(freshNameListingCommand())
         channel.inputStream = null
@@ -112,8 +154,8 @@ object TmuxManager {
             // K5-1: the OPEN is never interrupted. jsch gives up a channel interrupted before the server confirmed it
             // without sending CLOSE (it has no recipient yet), so a late confirmation left sshd a session nobody ever
             // closed: one MaxSessions slot gone for the life of the transport. Opened, the channel is closed below.
-            withContext(kotlinx.coroutines.NonCancellable) { ChannelMeter.connect(channel, 5000, "fresh-name") }
-            parseFreshNameListing(kotlinx.coroutines.runInterruptible { input.bufferedReader().readText() })
+            withContext(kotlinx.coroutines.NonCancellable) { ChannelMeter.connect(channel, CrpFirst.openMs(leftMs, 5_000), "fresh-name") }
+            kotlinx.coroutines.runInterruptible { input.bufferedReader().readText() }
         } finally {
             try { channel.disconnect() } catch (_: Exception) {}
         }
@@ -124,6 +166,8 @@ object TmuxManager {
     private fun parseSessionLines(lines: List<String>): List<TmuxSession> =
         lines.filter { it.isNotBlank() }.mapNotNull { line ->
             val parts = line.split("|")
+            // `>= 4`: the activity field is additive, so a line without it (an older format) yields a session with
+            // lastActivity = 0 instead of vanishing from the list.
             if (parts.size >= 4) {
                 TmuxSession(
                     name = parts[0],
@@ -143,7 +187,7 @@ object TmuxManager {
         // text back to the terminal via OSC 52 after a mouse-drag selection, which
         // both the desktop app (custom interceptor) and Termux on Android honor.
         val escapedName = sessionName.replace("'", "'\\''")
-        return "tmux new-session -A -s '$escapedName' \\; " +
+        return "tmux new-session -A -s '${com.clauderemote.model.TmuxNameParser.formatLiteral(escapedName)}' \\; " +
             "set-option -g mouse on \\; " +
             "set-option -g set-clipboard on \\; " +
             "set-option -g history-limit 100000 \\; " +
@@ -182,8 +226,8 @@ object TmuxManager {
                     "TmuxManager", "tombstone before kill failed for $sessionName: ${e.message}", e
                 )
             }
-            // `-t '=name'`: plain `-t` prefix-matches, so killing "proj--cashy"
-            // would also hit a live "proj--cashy-2" (measured on tmux 3.5a).
+            // `-t '=name'`: plain `-t` prefix-matches, so killing "proj--kasa"
+            // would also hit a live "proj--kasa-2" (measured on tmux 3.5a).
             // `=` forces an exact-name match for a target-session.
             execCommand(session, "tmux kill-session -t '=${sessionName.replace("'", "'\\''")}'")
             true
@@ -217,14 +261,16 @@ object TmuxManager {
         }
     }
 
-    private fun execCommand(session: Session, command: String): String {
+    private inline fun execCommand(
+        session: Session, command: String, connectMs: Int = 5000, read: (java.io.InputStream) -> String = { it.bufferedReader().readText() },
+    ): String {
         val channel = session.openChannel("exec") as ChannelExec
         channel.setCommand(command)
         channel.inputStream = null
         val input = channel.inputStream
         try {
-            ChannelMeter.connect(channel, 5000, "tmux")
-            return input.bufferedReader().readText()
+            ChannelMeter.connect(channel, connectMs, "tmux")
+            return read(input)
         } finally {
             // also when the read is interrupted (listForFreshName's timeout) or throws: never leak the channel
             try { channel.disconnect() } catch (_: Exception) {}

@@ -267,7 +267,7 @@ object JarvisData {
         cliMessage.takeIf { it.isNotBlank() && it != "Hotovo" }
             ?: if (p.kind == JarvisProposalKind.MAIL) "Odesláno do fronty: ${aliasOf(p.to)}" else "Provedeno: ${heading(p).removePrefix("Návrh: ")}"
 
-    /** `claude-server-kontexta--soniox` → `soniox`. */
+    /** `claude-server-korvetta--soniox` → `soniox`. */
     private fun aliasOf(tmux: String): String = tmux.substringAfterLast("--").ifBlank { tmux }
 
     /** Whether Jarvis' mail is switched off (`cr-mail off`): nothing pastes, an approval would only queue. */

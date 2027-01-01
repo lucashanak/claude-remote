@@ -124,10 +124,99 @@ class ClaudeHistoryScannerShellTest {
     @Test fun theCommandStaysUnderFourKilobytes() =
         assertTrue(ClaudeHistoryScanner.buildCommand().toByteArray().size < 4096)
 
+    /** [how] = what becomes of the jq that reads the cwd (`-nrR`) or the preview (`-rs`) of transcript 2. */
+    private fun jqDies(flag: String, how: String) =
+        "jq() { case \"\$1\" in $flag) if grep -q dies >/dev/null 2>&1; then $how; return \$?; fi; return 5;; esac; command jq \"\$@\"; }; "
+
+    @Test fun aListWithoutAJqThatWasKilledOrDidNotRunHasNoEndLine() {
+        transcript("-w-a", uuid(1), 1_700_000_001, entry("/w/a", "one"))
+        transcript("-w-b", uuid(2), 1_700_000_002, entry("/w/b", "dies"))
+        val ends = mapOf("sh -c 'kill -9 \$\$'" to false, "sh -c 'ulimit -c 0; kill -6 \$\$'" to false, "return 127" to false, "return 5" to true, "return 2" to true)
+        for ((shell, prelude) in shells) for (flag in listOf("-nrR", "-rs")) for ((how, whole) in ends) {
+            val r = scan(shell, prelude + jqDies(flag, how))
+            val at = "$prelude$shell $flag $how"
+            assertEquals(whole, r.complete, at)
+            assertEquals(2, r.totalCount, at)
+        }
+        for ((shell, prelude) in shells) assertTrue(scan(shell, prelude).complete, "$prelude$shell")
+    }
+
+    /** The shell function [name] in place of the program: when its arguments match [args], it does its work and ends by [signal]. */
+    private fun dies(name: String, args: String = "*", signal: Int = 9, work: String = "command $name \"\$@\"") =
+        "$name() { case \"\$*\" in $args) $work; { sh -c 'kill -$signal \$\$'; } 2>/dev/null;; *) command $name \"\$@\";; esac; }; "
+
+    /** The list of files is filtered twice by the same words: one of the two ends without a line. */
+    private fun aGrepDies(first: Boolean): String {
+        val kill = "{ sh -c 'kill -9 \$\$'; } 2>/dev/null"; val work = "command grep \"\$@\""
+        return "rmdir \"\$HOME/once\" 2>/dev/null; grep() { if [ \"\$1\" != -E ]; then $work; " +
+            "elif mkdir \"\$HOME/once\" 2>/dev/null; then ${if (first) kill else work}; else ${if (first) work else kill}; fi; }; "
+    }
+
+    @Test fun aListThatLostAnyProgramOfAPipeHasNoEndLine() {
+        transcript("-w-a", uuid(1), 1_700_000_001, entry("/w/a", "one"))
+        transcript("-w-b", uuid(2), 1_700_000_002, entry("/w/b", "two"))
+        val lost = listOf(
+            dies("find"), dies("find", work = ":"), dies("find", "*jsonl"), dies("find", "*jsonl", work = ":"),
+            dies("find", "*-printf*"), dies("find", "*-printf*", work = ":"),
+            dies("grep", "-E*"), dies("grep", "-E*", work = ":"), dies("grep", "-c*"),
+            aGrepDies(first = true), aGrepDies(first = false),
+            dies("sort"), dies("sort", work = ":"), dies("head", "*50"), dies("head", "*50", work = ":"), dies("cut"), dies("cut", work = ":"),
+            dies("head", "-n*40*/*"), dies("head", "-n*40*/*", work = ":"), dies("tail"), dies("tail", work = ":"),
+        )
+        for ((shell, prelude) in shells) for (l in lost) assertEquals(false, scan(shell, prelude + l).complete, "$prelude$shell $l")
+        for ((shell, prelude) in noGnuFind) for (l in listOf("sort", "head", "cut")) {
+            assertEquals(false, scan(shell, prelude + dies(l, if (l == "head") "*50" else "*")).complete, "$shell without GNU find: $l")
+        }
+    }
+
+    /** `head` closes the pipe once it has its lines, and so does a `jq` that gave up on a broken transcript. */
+    @Test fun aWriterWhoseReaderHadEnoughIsNotLost() {
+        transcript("-w-a", uuid(1), 1_700_000_001, entry("/w/a", "one"))
+        for ((shell, prelude) in shells) for (l in listOf("sort", "head", "tail")) {
+            val r = scan(shell, prelude + dies(l, signal = 13))
+            assertEquals(listOf("one") to true, r.sessions.map { it.preview } to r.complete, "$prelude$shell $l")
+        }
+    }
+
+    @Test fun anEmptyListIsWholeOnlyWhenEveryDirectoryWasRead() {
+        val shut = File(home, ".claude/projects/-w-a").also { it.mkdirs() }
+        assertTrue(shut.setReadable(false))
+        try {
+            if (shut.list() != null) return // root reads everything
+            for ((shell, prelude) in shells) assertEquals(false, scan(shell, prelude).complete, "$prelude$shell")
+            transcript("-w-b", uuid(1), 1_700_000_001, entry("/w/b", "one"))
+            for ((shell, prelude) in shells) {
+                val r = scan(shell, prelude)
+                assertEquals(1 to true, r.sessions.size to r.complete, "one foreign directory does not spoil every list: $prelude$shell")
+            }
+        } finally { shut.setReadable(true) }
+        File(home, ".claude/projects/-w-b/${uuid(1)}.jsonl").delete()
+        for ((shell, prelude) in shells) assertTrue(scan(shell, prelude).complete, "$prelude$shell")
+    }
+
+    @Test fun aBrokenTranscriptCostsNeitherTheOthersNorTheEndLine() {
+        transcript("-w-a", uuid(1), 1_700_000_001, entry("/w/a", "one"))
+        transcript("-w-b", uuid(2), 1_700_000_003, "{\"cwd\":\"/w/b\"}", "{\"type\":\"us")
+        transcript("-w-c", uuid(3), 1_700_000_002, "\u0000garbage")
+        for ((shell, prelude) in shells) {
+            val r = scan(shell, prelude)
+            assertEquals(listOf("/w/b" to "", "/w/a" to "one"), r.sessions.map { it.cwd to it.preview }, "$prelude$shell")
+            assertTrue(r.complete, "$prelude$shell")
+        }
+    }
+
+    @Test fun aPreviewIsOneShortLine() {
+        transcript("-w-a", uuid(1), 1_700_000_001, entry("/w/a", "a\\nb\\tc\\r" + "ž".repeat(100)))
+        for ((shell, prelude) in shells) assertEquals("a b c " + "ž".repeat(74), scan(shell, prelude).sessions.single().preview, "$prelude$shell")
+    }
+
     @Test fun noTranscriptIsAnEmptyList() {
+        for ((shell, prelude) in shells) {
+            assertEquals(ClaudeHistoryScanner.ScanResult(emptyList(), 0, complete = true), scan(shell, prelude), "no projects dir: $prelude$shell")
+        }
         File(home, ".claude/projects").mkdirs()
         for ((shell, prelude) in shells) {
-            assertEquals(ClaudeHistoryScanner.ScanResult(emptyList(), 0), scan(shell, prelude), "$prelude$shell")
+            assertEquals(ClaudeHistoryScanner.ScanResult(emptyList(), 0, complete = true), scan(shell, prelude), "$prelude$shell")
         }
     }
 }

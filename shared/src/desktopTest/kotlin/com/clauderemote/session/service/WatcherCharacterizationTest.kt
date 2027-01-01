@@ -109,6 +109,8 @@ class WatcherCharacterizationTest {
             override fun markerOf(tmuxName: String) = tmuxName
             override fun sizeOf(sessionId: String) = 80 to 24
             override fun output(sessionId: String, text: String, processed: (Boolean) -> Unit) = kotlin.test.fail("output off the display")
+            override suspend fun screen(sessionId: String) = null
+            override fun dialogKnown(sessionId: String) = false
             override fun sshSettled(sessionId: String) = false
             override fun sshWaits(sessionId: String) = "input"
             override fun endSshInput(sessionId: String) = true
@@ -191,7 +193,7 @@ class WatcherCharacterizationTest {
         assertTrue(h.jarvisWatcherUp())
         first.endStream()
         h.waitUntil(3_000, "finally") { h.active().isEmpty() }
-        assertFalse(h.jarvisWatcherUp(), "`jarvis.disconnected` in finally")
+        h.waitUntil(2_000, "`jarvis.disconnected` in finally") { !h.jarvisWatcherUp() }   // posted after the fan-out
         h.waitUntil(2_000, "the collector of the timeline") { h.activeTimeline.size >= 3 }   // it runs on another thread
         assertEquals(listOf(emptySet(), setOf("sess-1"), emptySet()), h.activeTimeline.toList())
     }

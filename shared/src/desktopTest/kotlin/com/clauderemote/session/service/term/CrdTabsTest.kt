@@ -1,5 +1,9 @@
 package com.clauderemote.session.service.term
 
+import com.clauderemote.session.ClaudeInputBox
+import com.clauderemote.session.RowSnapshot
+import com.clauderemote.session.ScreenStateSnapshot
+import com.clauderemote.session.service.crp.codec.CrpSee
 import com.clauderemote.util.FileLogger
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -33,12 +37,16 @@ internal class FakeCrdTerminals : CrdTerminals {
         /** False: every key is refused at once. */
         var takes = true
         val lost = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
-        override fun text(data: String, lost: () -> Unit): Boolean {
+        val holds = java.util.concurrent.CopyOnWriteArrayList<Boolean>()
+        val fromUser = java.util.concurrent.CopyOnWriteArrayList<Boolean>()
+        override fun text(data: String, hold: Boolean, typed: Boolean, lost: () -> Unit): Boolean {
+            holds += hold
+            fromUser += typed
             if (!takes) return false
-            this.lost += lost; typed.append(data); onTyped()
+            this.lost += lost; this.typed.append(data); onTyped()
             return true
         }
-        override fun bytes(data: ByteArray, lost: () -> Unit) = text(String(data), lost)
+        override fun bytes(data: ByteArray, hold: Boolean, typed: Boolean, lost: () -> Unit) = text(String(data), hold, typed, lost)
         override fun reply(data: ByteArray) { replies.append(String(data)) }
         override fun resize(cols: Int, rows: Int) { size = cols to rows }
         override fun shown(on: Boolean) {
@@ -95,6 +103,11 @@ class CrdTabsTest {
             screen.append(text)
             slow?.add(processed) ?: processed(true)
         }
+        var screen16: ScreenStateSnapshot? = null
+        var onScreen: () -> Unit = {}
+        var dialog = false
+        override fun dialogKnown(sessionId: String) = dialog
+        override suspend fun screen(sessionId: String): ScreenStateSnapshot? { onScreen(); return screen16 }
         val settledAsked = mutableListOf<String>()
         override fun sshSettled(sessionId: String): Boolean { settledAsked += sessionId; return ssh }
         override fun endSshInput(sessionId: String) = written
@@ -639,14 +652,14 @@ class CrdTabsTest {
         assertFalse(r.tabs.holds("a")); assertEquals(emptyList(), r.sshClosed, "the shell stays until the crd terminal is here")
         r.link.out("image")
         assertTrue(r.tabs.holds("a")); assertEquals(listOf("a"), r.sshClosed); assertEquals("image", r.shownText())
-        r.tabs.kick("a", 80, 24)
-        assertFalse(r.link.quiet, "the next SUB takes the window size"); assertEquals(1, r.link.subs)
+        r.tabs.kick("a", 90, 25)
+        assertEquals(2, r.link.subs, "the same link: its next SUB is an ordinary one"); assertEquals(90 to 25, r.link.size)
         r.link.end(null)
         advanceTimeBy(60_000); runCurrent()
         r.switchTo("b"); r.switchTo("a")
         assertFalse(r.tabs.holds("a"))
         assertFalse(r.tabs.attach("a"))
-        assertEquals(3, r.crd.links.size, "nor a shadow")
+        assertEquals(2, r.crd.links.size, "nor a shadow")
         advanceTimeBy(61_000); runCurrent()
         r.switchTo("b"); r.switchTo("a")
         r.link.out("image")
@@ -795,6 +808,7 @@ class CrdTabsTest {
         fun text(code: String, button: Boolean) = NoticeBar().also { it.add(TermNotice.NotSent(1, code, button)) }.line()!!
         assertEquals("Neodesláno: posouval ses v historii.", text("E_TERM_SCROLL", false).text)
         assertEquals("Neodesláno: přepnul se panel.", text("E_TERM_PANE", false).text)
+        assertEquals("Neodesláno: obrazovka se mezitím změnila.", text("E_TERM_SEEN", false).text)
         assertEquals("Neodesláno: načítám obrazovku.", text("E_TERM_LOCKED", false).text)
         assertTrue(text("E_TERM_LOCKED", false).passing)
         for ((code, why) in listOf(
@@ -805,7 +819,9 @@ class CrdTabsTest {
         assertEquals("Neodesláno: terminál se mezitím obnovil.", text("E_TERM_GEN", false).text)
         assertEquals("Neodesláno: psaní stojí, dokud nepokračuješ.", text("E_TERM_HALT", true).text)
         fun state(n: TermNotice) = NoticeBar().also { it.add(n) }.line()!!.text
-        assertEquals("Část kláves nedošla. Na chvíli přestaň psát a zkontroluj obrazovku.", state(TermNotice.Pause))
+        assertEquals("Neodesláno: předchozí klávesa nedošla, na chvíli přestaň psát.", text(CrdTabs.PAUSE, false).text)
+        assertEquals("Neodesláno: Enter už tu odpověděl, na chvíli přestaň psát.", text(CrdTabs.TWICE, false).text)
+        assertEquals("Neodesláno: dialog není vidět celý a jednu klávesu už dostal, na chvíli přestaň psát.", text(CrdTabs.CUT, false).text)
         assertEquals("Neodesláno – spojení se obnovuje.", state(TermNotice.Healing))
         assertEquals("Spojení se ověřuje.", state(TermNotice.Checking))
     }
@@ -822,13 +838,13 @@ class CrdTabsTest {
         advanceTimeBy(CrdTabs.BAR_MS + 1); runCurrent()
         assertEquals("Poslední 2 klávesy možná nedošly. Zkontroluj obrazovku.", r.bar())
         assertEquals("tajne", r.tabs.reveal("a"))
-        old.notice(TermNotice.Uncertain(1)); old.notice(TermNotice.Healing); old.notice(TermNotice.Pause)
+        old.notice(TermNotice.Uncertain(1)); old.notice(TermNotice.Healing)
         advanceTimeBy(CrdTabs.BAR_MS + 1); runCurrent()
         assertEquals("Poslední 3 klávesy možná nedošly. Zkontroluj obrazovku.", r.bar())
         r.tabs.proceed("a")
         assertNull(r.bar(), "but its state is nobody's any more")
-        old.notice(TermNotice.Pause); advanceTimeBy(CrdTabs.BAR_MS + 1); runCurrent()
-        assertEquals("Část kláves nedošla. Na chvíli přestaň psát a zkontroluj obrazovku.", r.bar())
+        old.notice(TermNotice.NotSent(3, CrdTabs.PAUSE, false)); advanceTimeBy(CrdTabs.BAR_MS + 1); runCurrent()
+        assertEquals("Neodesláno (3×): předchozí klávesa nedošla, na chvíli přestaň psát.", r.bar())
     }
 
     @Test fun aRefusalWithoutAButtonGoesAwayByItself() = rig { r ->
@@ -867,11 +883,11 @@ class CrdTabsTest {
     @Test fun keysLostOffTheDisplayAreToldOverAnyTerminal() = rig { r ->
         r.tabs.setView(true); r.tabs.attach("a"); runCurrent()
         r.switchTo("b")
-        r.link.notice(TermNotice.Pause); runCurrent()
-        assertEquals("Klávesy v záložce „T-a“: neodesláno, předchozí klávesa nedošla.", r.bar("b"))
+        r.link.notice(TermNotice.NotSent(12, CrdTabs.PAUSE, false)); runCurrent()
+        assertEquals("Klávesy v záložce „T-a“ (12×): neodesláno, předchozí klávesa nedošla, na chvíli přestaň psát.", r.bar("b"))
         r.tabs.setView(false)
-        r.link.notice(TermNotice.Pause)
-        assertEquals(listOf("b: Klávesy v záložce „T-a“: předchozí klávesa nedošla"), r.chat)
+        r.link.notice(TermNotice.NotSent(3, CrdTabs.PAUSE, false))
+        assertEquals(listOf("b: Klávesy v záložce „T-a“ (3×): předchozí klávesa nedošla, na chvíli přestaň psát"), r.chat)
     }
 
     @Test fun aLineAboutKeysLostOffTheDisplayWaitsUntilItIsSeen() = rig { r ->
@@ -885,6 +901,76 @@ class CrdTabsTest {
         assertEquals("Neodesláno: spojení je moc pomalé.", r.bar())
         advanceTimeBy(2); runCurrent()
         assertNull(r.bar())
+    }
+
+    /** 2 keys before the image, 6 of the held ones and 12 behind them: one line with all 20. */
+    @Test fun theLineCountsEveryKeyThatDidNotGoIn() = rig { r ->
+        r.tabs.setView(true); r.tabs.attach("a"); runCurrent()
+        r.link.notice(TermNotice.NotSent(2, "E_TERM_LOCKED", false)); r.link.notice(TermNotice.NotSent(6, "E_TERM_LOCKED", false))
+        r.link.notice(TermNotice.NotSent(12, CrdTabs.PAUSE, false)); advanceTimeBy(CrdTabs.BAR_MS + 1); runCurrent()
+        assertEquals("Neodesláno (20×): předchozí klávesa nedošla, na chvíli přestaň psát.", r.bar())
+    }
+
+    /** A key right after the switch, before the kick, goes to the link that gets the SUB; the one of the way back is replaced before it. */
+    @Test fun theFirstKeyOfAVisitGoesToTheLinkThatGetsTheSub() = rig { r ->
+        r.fallen(); r.switchTo("b"); r.switchTo("a")
+        val shadow = r.link; shadow.out("image"); assertTrue(r.tabs.holds("a"))
+        r.switchTo("b"); r.switchTo("a")
+        val at = r.tabs.linkOf("a")
+        assertTrue(shadow.closed); assertFalse(at === shadow); assertFalse(r.link.quiet); assertEquals(0, r.link.subs)
+        r.tabs.kick("a", 80, 24)
+        assertTrue(r.tabs.linkOf("a") === at); assertEquals(1, r.link.subs)
+    }
+
+    /** One that waits for its connection is kept: it goes on by itself. */
+    @Test fun aHealingLinkIsNotReplaced() = rig { r ->
+        r.fallen(); r.switchTo("b"); r.switchTo("a")
+        val l = r.link; l.out("image"); r.switchTo("b")
+        l.phase.value = TermPhase.HEALING; r.crd.up = false; r.toSsh.clear()
+        r.switchTo("a")
+        assertTrue(r.tabs.linkOf("a") === l); assertFalse(l.closed); assertEquals(emptyList(), r.toSsh)
+    }
+
+    /** The tab is left before its SUB: the link must hear of it when a key was typed into it, else the key would go in at the next visit. */
+    @Test fun aTabLeftBeforeItsSubTellsTheLink() = rig { r ->
+        r.tabs.setView(true); r.tabs.attach("a"); r.tabs.attach("b"); r.switchTo("b")
+        val a = r.crd.links.first { it.sid == "s-a" }
+        r.crd.log.clear(); r.switchTo("a"); r.switchTo("b")
+        assertEquals(0, r.crd.log.count { it == "s-a UNSUB" }, "nothing was typed")
+        r.switchTo("a"); r.tabs.typed("a"); r.switchTo("b"); r.tabs.setView(false)
+        assertEquals(1, r.crd.log.count { it == "s-a UNSUB" }); assertFalse(a.closed)
+    }
+
+    @Test fun theBoxIsReadOnTheShownTabOnly() = rig { r ->
+        fun rows(vararg s: String) = ScreenStateSnapshot(s.map { RowSnapshot(it.padEnd(20), BooleanArray(20)) }, 20, 1)
+        r.tabs.setView(true); r.tabs.attach("a"); runCurrent()
+        val said = mutableListOf<Boolean>()
+        fun ask(l: FakeCrdTerminals.Link = r.link) { l.sink.takesText { said += it }; assertEquals(0, said.size, "not under the caller"); runCurrent() }
+        val box = rows("────", "❯\u00a0", "────")
+        for ((s, want) in listOf(box to true, rows("$ ") to false, null to false)) { r.screen16 = s; ask(); assertEquals(listOf(want), said); said.clear() }
+        r.screen16 = box
+        r.onScreen = { error("no") }; ask(); assertEquals(listOf(false), said); said.clear()
+        r.onScreen = { r.dialog = true }; ask(); assertEquals(listOf(false), said, "a dialog the app hears of while the screen is read"); said.clear()
+        r.dialog = false; r.onScreen = {}; ask(); assertEquals(listOf(true), said); said.clear()
+        r.onScreen = { r.active = "b" }; ask(); assertEquals(listOf(false), said, "left meanwhile"); said.clear()
+        r.onScreen = { said += true }; ask(); assertEquals(listOf(false), said, "another tab: not even read"); said.clear()
+        r.active = "a"; r.onScreen = {}
+        val old = r.link; r.tabs.renamed("a"); runCurrent(); ask(old); assertEquals(listOf(false), said, "not its link any more")
+    }
+
+    /** `term.see`: only what the display shows counts, a dialog the app heard of is no reason to say that the box is not there. */
+    @Test fun whatIsShownIsReadFromTheScreenAlone() = rig { r ->
+        fun rows(vararg s: String) = ScreenStateSnapshot(s.map { RowSnapshot(it.padEnd(20), BooleanArray(20)) }, 20, 1)
+        r.tabs.setView(true); r.tabs.attach("a"); runCurrent()
+        val said = mutableListOf<CrpSee?>()
+        fun ask(want: CrpSee?, why: String) { r.link.sink.shows { said += it }; assertEquals(0, said.size, "not under the caller"); runCurrent(); assertEquals(listOf(want), said, why); said.clear() }
+        r.screen16 = rows("────", "❯\u00a0", "────"); ask(CrpSee.BOX, "the box")
+        r.dialog = true; ask(CrpSee.BOX, "a dialog that is not on the display yet"); r.dialog = false
+        r.screen16 = rows("$ "); ask(CrpSee.NONE, "a shell")
+        r.screen16 = rows("────", " Bash command", " ❯ 1. Yes"); ask(ClaudeInputBox.seen(r.screen16!!)!!.also { assertEquals("Bash command", it.saw) }, "a dialog")
+        r.screen16 = null; ask(null, "no screen")
+        r.screen16 = rows("────", "❯\u00a0", "────"); r.onScreen = { error("no") }; ask(null, "unreadable")
+        r.onScreen = {}; r.active = "b"; ask(null, "another tab")
     }
 
     /** The first gen after the way back is quiet, the next one is not; but one that still has keys on their way goes on. */

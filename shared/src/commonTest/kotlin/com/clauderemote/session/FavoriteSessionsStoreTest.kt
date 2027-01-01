@@ -48,13 +48,16 @@ class FavoriteSessionsStoreTest {
         }
     }
 
-    private fun TestScope.store(server: Server, storage: FavoriteSessionsStorage? = null) = FavoriteSessionsStore(
+    private fun TestScope.store(
+        server: Server, storage: FavoriteSessionsStorage? = null, awaitWrites: suspend (String) -> Unit = {},
+    ) = FavoriteSessionsStore(
         scope = backgroundScope,
         write = server::write,
         move = server::move,
         storage = storage,
         clock = { currentTime },
         io = StandardTestDispatcher(testScheduler),
+        awaitWrites = awaitWrites,
     )
 
     @Test fun optimisticToggleShowsAtOnce() = runTest {
@@ -294,5 +297,80 @@ class FavoriteSessionsStoreTest {
         s.importAck("srv", setOf("new"))
         s.importFromServer("srv", setOf("old"), roundStart)
         assertEquals(mapOf("srv" to setOf("new")), s.state.value)
+    }
+
+    // ---- a write whose answer was lost (batch B7) ----
+
+    /** The add was lost on the way back, still runs, and lands while the next write waits for its time to be over. */
+    @Test fun afterALostAddTheOppositeTapWinsEvenWhenTheAddLandsLate() = runTest {
+        val server = Server().apply { fail = true }
+        val over = CompletableDeferred<Unit>()
+        var waits = 0
+        val s = store(server) { if (waits++ > 0) over.await() }
+        s.set("srv", "a", add = true); runCurrent()
+        assertFalse(s.isPriority("srv", "a"), "shown as before")
+        s.set("srv", "a", add = false); runCurrent()
+        assertEquals(1, server.writes.size, "held back while the add may still run")
+        s.importFromServer("srv", emptySet(), currentTime) // a round that read the file before the add landed
+        server.files["srv"] = linkedSetOf("a")             // the late add
+        server.fail = false
+        over.complete(Unit); runCurrent()
+        assertEquals(listOf(Triple("srv", "a", true), Triple("srv", "a", false)), server.writes)
+        assertEquals(emptySet<String>(), server.files["srv"]?.toSet(), "the last wish")
+        // answered: what the server has needs no write again
+        s.set("srv", "a", add = false); runCurrent()
+        assertEquals(2, server.writes.size)
+    }
+
+    @Test fun tapsMadeWhileAnEarlierWriteMayStillRunEndInOneWrite() = runTest {
+        val server = Server().apply { fail = true }
+        var over = CompletableDeferred(Unit)
+        val asked = mutableListOf<String>()
+        val s = store(server) { asked += it; over.await() }
+        s.toggle("srv", "a"); over = CompletableDeferred(); runCurrent() // nothing went out yet
+        over.complete(Unit); runCurrent()
+        assertEquals(1, server.writes.size, "its answer is lost")
+        server.fail = false
+        over = CompletableDeferred()
+        s.toggle("srv", "a"); runCurrent()
+        s.toggle("srv", "a"); runCurrent()
+        s.toggle("srv", "a"); runCurrent()
+        assertTrue(s.isPriority("srv", "a"), "shown meanwhile")
+        s.toggle("srv", "a"); runCurrent()
+        assertEquals(1, server.writes.size)
+        over.complete(Unit); runCurrent()
+        assertEquals(listOf(Triple("srv", "a", true), Triple("srv", "a", false)), server.writes, "the last wish, once")
+        assertEquals(setOf("srv"), asked.toSet())
+    }
+
+    @Test fun everyWriteWaitsNotOnlyTheFirst() = runTest {
+        val server = Server()
+        var waits = 0
+        val s = store(server) { waits++ }
+        s.toggle("srv", "a"); s.toggle("srv", "b"); runCurrent()
+        assertEquals(2, server.writes.size)
+        assertTrue(waits >= 2, "$waits")
+    }
+
+    @Test fun aLostWriteIsNotRepeatedByItself() = runTest {
+        val server = Server().apply { fail = true }
+        val s = store(server)
+        s.toggle("srv", "a"); runCurrent()
+        server.fail = false
+        advanceTimeBy(60_000); runCurrent()
+        assertEquals(1, server.writes.size)
+        // another name's answer is the whole file: nothing is unsure any more
+        s.toggle("srv", "b"); runCurrent()
+        s.set("srv", "a", add = false); runCurrent()
+        assertEquals(2, server.writes.size)
+    }
+
+    @Test fun aRenamesAnswerEndsTheDoubtToo() = runTest {
+        val server = Server().apply { fail = true }
+        val s = store(server)
+        s.toggle("srv", "a"); runCurrent()
+        s.importAck("srv", setOf("b"))
+        s.set("srv", "a", add = false); runCurrent()
+        assertEquals(1, server.writes.size, "the rename's answer has no a")
     }
 }

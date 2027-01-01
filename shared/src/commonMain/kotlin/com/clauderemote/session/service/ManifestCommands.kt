@@ -416,7 +416,7 @@ internal object ManifestCommands {
             // kolo 7 Z1 (ver6-adv): NO timeout here — it would kill only the tmux client, while a stalled server renames
             // after all once it wakes up: the exec gone, no tombstone, the lock free, and drift relaunched the old name.
             // A stuck tmux holds the lock instead (drift and every push hang on such a tmux anyway).
-            "  tmux rename-session -t ${sq("=$oldName")} ${sq(newName)} || exit \$?\n" +
+            "  tmux rename-session -t ${sq("=$oldName")} ${sq(com.clauderemote.model.TmuxNameParser.formatLiteral(newName))} || exit \$?\n" +
             renameTombstones(clearNewMarker = isMarkerSafe(newName)) +
             RENAME_LOCK_CLOSE +
             "[ \"\$R\" = 75 ] && echo $RENAME_LOCKED\n" +
@@ -500,7 +500,7 @@ internal object ManifestCommands {
             "  R=1\n" +
             "  if $renamedNow; then R=0\n" +
             "  elif [ \"\$HO\" = 0 ] && [ \"\$HN\" != 0 ]; then\n" +
-            "    tmux rename-session -t \"=\$O\" \"\$N\"; RR=\$?\n" +
+            "    tmux rename-session -t \"=\$O\" ${com.clauderemote.session.ClaudeConfig.nameFormatWord(newName, "\"\$N\"")}; RR=\$?\n" +
             "    if [ \"\$RR\" = 0 ]; then R=0; else\n" + look("      ") +
             "      if $renamedNow; then R=0; fi\n" +
             "    fi\n" +

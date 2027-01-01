@@ -9,6 +9,7 @@ import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
@@ -54,6 +55,8 @@ class TransportWriteGuardTest {
         ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
             val guard = TransportWriteGuard(2_000)
             val s = guard.createSocket(InetAddress.getLoopbackAddress().hostAddress, server.localPort)
+            assertEquals(0, s.soLinger, "a closed socket drops what was not sent")
+            TransportWriteGuard(0).createSocket(InetAddress.getLoopbackAddress().hostAddress, server.localPort).use { assertEquals(0, it.soLinger, "without a time limit") }
             server.accept().use { _ ->
                 val out = guard.getOutputStream(s)
                 out.write(1)                                   // a healthy write: nothing said

@@ -30,6 +30,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -680,7 +681,7 @@ actual fun WakeWordSettingsCard(settings: AppSettings) {
                     },
                     // Open WebUI native API — doménový root (BEZ /openai, BEZ /v1);
                     // appka připojí /api/chat/completions a /api/models sama.
-                    label = { Text("LLM server URL (např. https://ai.hanaktech.org)") },
+                    label = { Text("LLM server URL (např. https://ai.example.com)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -936,7 +937,9 @@ actual fun WakeWordListener(paused: Boolean, onWake: () -> Unit) {
     val prefs = context.getSharedPreferences("claude_remote", Context.MODE_PRIVATE)
     val enabled = prefs.getBoolean("wake_word_enabled", false)
     val engine = prefs.getString("wake_engine", "SERVER").orEmpty().ifBlank { "SERVER" }
-    val active = enabled && !paused && foreground
+    // Never beside a dictation or a conversation started somewhere else.
+    val microphoneOwner by Microphone.shared.owner.collectAsState()
+    val active = enabled && !paused && foreground && microphoneOwner == null
 
     // Each engine is its own composable; it's only in composition while active,
     // so its DisposableEffect start/stop tracks the gate automatically.

@@ -263,7 +263,7 @@ func TestBusyRpcNeverCountsLaterStdout(t *testing.T) {
 	}
 	time.Sleep(150 * time.Millisecond) // the first 100000 bytes do not fit: E_BUSY, its group gets TERM and ignores it
 	g.h.Gone(hold)
-	for i := 0; i < 100 && g.running() > 1; i++ {
+	for i := 0; i < 100 && (g.running() > 1 || hostBuf() != 0); i++ {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if n := g.running(); n != 1 || hostBuf() != 0 {

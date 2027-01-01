@@ -619,7 +619,9 @@ internal class GatedExecChannels(
      */
     suspend fun leaseCrp(serverId: String, acquireTimeoutMs: Long = 2_000): ExecLease {
         val permit = acquire(serverId, ExecKind.CRP, acquireTimeoutMs)
-        return ExecLease(serverId, permit.session, permit.gen) { release(permit) }
+        return ExecLease(serverId, permit.session, permit.gen, replaced = {
+            manager.generation(serverId) != permit.gen && manager.session(serverId)?.let { it !== permit.session } == true
+        }) { release(permit) }
     }
 
     /** Runs [block] on a fallback channel and disconnects [ch] (the stream sees EOF) as soon as the exec transport is Up. */
@@ -793,6 +795,8 @@ internal class ExecLease(
     val serverId: String,
     val session: com.jcraft.jsch.Session,
     val gen: Long,
+    /** Another transport than this lease's runs now. A look, no lease. */
+    val replaced: () -> Boolean = { false },
     private val release: suspend () -> Unit,
 ) {
     private val closed = AtomicBoolean(false)

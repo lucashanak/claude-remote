@@ -95,7 +95,6 @@ class FreshNamePickTest {
 
     @Test fun aListingThatCannotOpenItsChannelThrowsInsteadOfSayingNothingIsThere() {   // M2
         val s = FakeSession { _ -> throw JSchException("channel is not opened.") }
-        assertEquals(emptyList(), runBlocking { TmuxManager.listSessions(s) }, "control: the launcher's listing still reads a failure as empty")
         assertFailsWith<Exception> { runBlocking { TmuxManager.listForFreshName(s) } }
     }
 
@@ -291,7 +290,7 @@ class FreshNamePickTest {
         val start = app.indexOf("suspend fun quickConnectName(server: SshServer): String = pickQuickConnectName(")
         assertTrue(start >= 0, "quickConnectName delegates to pickQuickConnectName")
         val fn = app.substring(start, app.indexOf("\n\n", start))
-        assertTrue("SshSessionHelper.withSession(server, allowFresh = false) { sess -> TmuxManager.listForFreshName(sess) }" in fn,
+        assertTrue("TmuxManager.freshNameListing(server, openNames(server), totalMs = QUICK_CONNECT_LIST_MS, allowFresh = false)" in fn,
             "the listing opens no fresh connection and throws on failure: $fn")
         assertTrue("lastScan = remoteSessions.filter { it.server.id == server.id }" in fn, "the launcher's last scan of this server")
     }

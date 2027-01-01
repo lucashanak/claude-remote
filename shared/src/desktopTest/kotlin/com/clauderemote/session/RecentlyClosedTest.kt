@@ -25,11 +25,11 @@ class RecentlyClosedTest {
     private fun iso(epochS: Long) = java.time.Instant.ofEpochSecond(epochS).toString()
 
     private fun rec(
-        name: String = "claude-box-kontexta--pdf-sloupce",
+        name: String = "claude-box-korvetta--pdf-sloupce",
         at: Long? = now - 600,
         sessionId: String? = sid,
         launch: String? = null,
-        cwd: String? = "/home/u/kontexta",
+        cwd: String? = "/home/u/korvetta",
         by: String? = own,
         reason: String? = null,
         title: String? = null,
@@ -64,8 +64,8 @@ class RecentlyClosedTest {
 
     @Test fun theRowIsNamedByAliasElseByFolder() {
         assertEquals("pdf sloupce", RecentlyClosed.label(rec(), "box"))
-        assertEquals("kontexta", RecentlyClosed.label(rec(name = "claude-box-kontexta-yolo"), "box"))
-        assertEquals("kontexta", RecentlyClosed.folderLeaf("/home/u/kontexta/"))
+        assertEquals("korvetta", RecentlyClosed.label(rec(name = "claude-box-korvetta-yolo"), "box"))
+        assertEquals("korvetta", RecentlyClosed.folderLeaf("/home/u/korvetta/"))
         assertNull(RecentlyClosed.folderLeaf(null))
     }
 
@@ -176,7 +176,9 @@ class RecentlyClosedTest {
         assertEquals(RestoreAction.OpenTab(false), act(RestoreResult.Restored(12, sid2, true)))
         assertEquals(RestoreAction.OpenTab(false), act(RestoreResult.Restored(null, null, false)))
         assertEquals(RestoreAction.OpenTab(true), act(RestoreResult.LoginRequired))
-        assertEquals(RestoreAction.OfferName("claude-box-kontexta--pdf-sloupce-2"), act(RestoreResult.Exists("claude-box-kontexta--pdf-sloupce-2")))
+        assertEquals(RestoreAction.OfferName("claude-box-korvetta--pdf-sloupce-2"), act(RestoreResult.Exists("claude-box-korvetta--pdf-sloupce-2")))
+        // a new name, so without a format (TmuxNameParser.newName), also when the closed session was called so
+        assertEquals(RestoreAction.OfferName("claude-box-x_(id)--a#b-2"), act(RestoreResult.Exists("claude-box-x#(id)--a#b-2")))
         assertIs<RestoreAction.Message>(act(RestoreResult.Exists(null)))
         assertEquals(RestoreAction.GoTo("claude-server-other"), act(RestoreResult.RunningElsewhere("claude-server-other")))
         // not one of ours: no "Přejít na ni" (a tab there would push it into the manifest, its close would kill it)
@@ -186,8 +188,8 @@ class RecentlyClosedTest {
         assertEquals(RestoreAction.OfferCandidate(null), act(RestoreResult.NoTranscript(null)))
         val self = assertIs<RestoreAction.Message>(act(RestoreResult.PendingSelfHeal))
         assertTrue("minutu" in self.text, self.text)
-        val out = assertIs<RestoreAction.Message>(act(RestoreResult.LoggedOut("lukas-kontexta")))
-        assertTrue("lukas-kontexta" in out.text && "Účtech" in out.text, out.text)
+        val out = assertIs<RestoreAction.Message>(act(RestoreResult.LoggedOut("libor-korvetta")))
+        assertTrue("libor-korvetta" in out.text && "Účtech" in out.text, out.text)
         assertTrue("socket guard 2" in assertIs<RestoreAction.Message>(act(RestoreResult.Refused("socket guard 2"))).text)
         assertTrue("rc=1" in assertIs<RestoreAction.Message>(act(RestoreResult.Failed("rc=1"))).text)
         val unknown = assertIs<RestoreAction.Message>(act(RestoreResult.Unknown))

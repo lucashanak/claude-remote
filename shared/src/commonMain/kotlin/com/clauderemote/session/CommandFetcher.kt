@@ -1,9 +1,13 @@
 package com.clauderemote.session
 
 import com.clauderemote.connection.SshManager
+import com.clauderemote.session.service.crp.layer.CrpFirst
+import com.clauderemote.session.service.crp.layer.TaggedExec
 import com.clauderemote.util.FileLogger
 import com.jcraft.jsch.ChannelExec
+import kotlin.concurrent.Volatile
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 
 data class SlashCommand(
@@ -18,29 +22,41 @@ data class SlashCommand(
  */
 object CommandFetcher {
 
+    internal const val FETCH_MS = 15_000L
+
     private var cachedCommands: List<SlashCommand>? = null
 
-    suspend fun fetchCommands(sshManager: SshManager): List<SlashCommand> {
-        cachedCommands?.let { return it }
+    /** Servers that name so few commands that the built-in list is shown; it says nothing about another server. */
+    @Volatile private var shortOn: Set<String> = emptySet()
 
-        val session = sshManager.getSession() ?: return FALLBACK_COMMANDS
-        return fetchCommands { script ->
-            withContext(Dispatchers.IO) {
+    /** On the tab's own shell; with the [serverId] known, over crd first. */
+    suspend fun fetchCommands(sshManager: SshManager, serverId: String?): List<SlashCommand> = fetchCommands(serverId) { script ->
+        val onShell: suspend (Long) -> String? = { leftMs ->
+            val session = sshManager.getSession()
+            if (session == null) null else withContext(Dispatchers.IO) {
                 val channel = session.openChannel("exec") as ChannelExec
                 channel.setCommand(script)
                 channel.inputStream = null
                 val input = channel.inputStream
-                com.clauderemote.connection.ChannelMeter.connect(channel, 5000, "commands")
-                val output = input.bufferedReader().readText()
-                channel.disconnect()
-                output
+                try {
+                    com.clauderemote.connection.ChannelMeter.connect(channel, CrpFirst.openMs(leftMs, 5_000), "commands")
+                    CrpFirst.within(leftMs, FETCH_MS) { runInterruptible { input.bufferedReader().readText() } }
+                } finally {
+                    try { channel.disconnect() } catch (_: Exception) {}
+                }
             }
         }
+        if (serverId == null) onShell(FETCH_MS)
+        else CrpFirst.read(serverId, tag = TaggedExec.CMDS_LIST, cmd = script, totalMs = FETCH_MS, stageA = onShell)
     }
 
-    /** [run] gives the output of the script on the server; null = no way there now, nothing is cached. */
-    internal suspend fun fetchCommands(run: suspend (script: String) -> String?): List<SlashCommand> {
+    /**
+     * [run] gives the output of the script on the server; null = no way there now. An answer that names
+     * a command is kept for the run of the app, one so short that the built-in list is shown in its place only for [serverId].
+     */
+    internal suspend fun fetchCommands(serverId: String?, run: suspend (script: String) -> String?): List<SlashCommand> {
         cachedCommands?.let { return it }
+        if (serverId in shortOn) return FALLBACK_COMMANDS
         val commands = try {
             parseCommands(run(SCAN_SCRIPT) ?: return FALLBACK_COMMANDS)
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -50,17 +66,21 @@ object CommandFetcher {
             null
         }
 
-        val result = if (commands != null && commands.size > 10) commands else FALLBACK_COMMANDS
-        cachedCommands = result
-        FileLogger.log("CommandFetcher", "Loaded ${result.size} commands (${if (commands != null) "remote" else "fallback"})")
-        return result
+        if (commands.isNullOrEmpty() || commands.size <= 10) {
+            if (!commands.isNullOrEmpty() && serverId != null) shortOn = shortOn + serverId
+            FileLogger.log("CommandFetcher", "Loaded ${FALLBACK_COMMANDS.size} commands (fallback)")
+            return FALLBACK_COMMANDS
+        }
+        cachedCommands = commands
+        FileLogger.log("CommandFetcher", "Loaded ${commands.size} commands (remote)")
+        return commands
     }
 
     fun getCachedOrFallback(): List<SlashCommand> = cachedCommands ?: FALLBACK_COMMANDS
 
-    fun clearCache() { cachedCommands = null }
+    fun clearCache() { cachedCommands = null; shortOn = emptySet() }
 
-    private val SCAN_SCRIPT = """
+    internal val SCAN_SCRIPT = """
         if [ -f ~/.claude/cache/changelog.md ]; then
             grep -oP '`/[a-z][-a-z]*`' ~/.claude/cache/changelog.md 2>/dev/null | sort -u | sed 's/`//g' | while read c; do
                 printf '%s\t\tCommands\n' "${'$'}c"
@@ -82,9 +102,9 @@ object CommandFetcher {
         fi
     """.trimIndent()
 
-    private fun parseCommands(output: String): List<SlashCommand>? {
+    private fun parseCommands(output: String): List<SlashCommand> {
         val seen = mutableSetOf<String>()
-        val commands = output.lines()
+        return output.lines()
             .mapNotNull { line ->
                 val parts = line.split('\t')
                 val cmd = parts.getOrNull(0)?.trim() ?: return@mapNotNull null
@@ -95,8 +115,6 @@ object CommandFetcher {
                 SlashCommand(cmd, desc, category)
             }
             .sortedWith(compareBy({ categoryOrder(it.category) }, { it.command }))
-
-        return if (commands.size > 5) commands else null
     }
 
     private fun categoryOrder(category: String): Int = when (category) {

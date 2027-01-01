@@ -18,6 +18,7 @@ through `safe_text` first (R5, §5 point 11).
 """
 import base64
 import collections
+import datetime
 import glob
 import hashlib
 import json
@@ -485,6 +486,39 @@ _REPL = str.maketrans({"<": "‹", ">": "›", "`": "'", "\\": "/"})
 _BRACKET = {"Ps": "(", "Pe": ")", "Pi": '"', "Pf": '"'}
 
 
+ZONE = "Europe/Prague"  # the clock Lukáš lives by; the box itself runs in UTC
+
+
+def tz():
+    """Prague; without tz data (install.sh refuses such a box) None = the box's own zone."""
+    try:
+        import zoneinfo
+        return zoneinfo.ZoneInfo(ZONE)
+    except Exception:  # noqa: BLE001  jarvis-d must run all the same
+        return None
+
+
+def local(ms):
+    return datetime.datetime.fromtimestamp(ms / 1000, tz())
+
+
+def to_ms(naive, after=None):
+    """Prague wall time -> epoch ms. An hour the spring skips moves on by it; of an hour the autumn repeats, the first one that
+    is still ahead of `after`."""
+    first = int(naive.replace(tzinfo=tz(), fold=0).timestamp() * 1000)
+    second = int(naive.replace(tzinfo=tz(), fold=1).timestamp() * 1000)
+    return second if after is not None and first <= after < second else first
+
+
+def midnight(ms):
+    d = local(ms)
+    return to_ms(datetime.datetime(d.year, d.month, d.day))
+
+
+def hm(ms):
+    return local(ms).strftime("%H:%M")
+
+
 def safe_text(s, max_len=120):
     """One escaped line of untrusted text, at most `max_len` characters, safe to show a model as DATA.
 
@@ -569,7 +603,7 @@ def account_short(slug):
         return "výchozí"
     if "@" in slug:
         return slug.split("@", 1)[1].rsplit(".", 1)[0]
-    # a slug made from an address (`lukas-kontexta-cz`): drop the TLD part
+    # a slug made from an address (`libor-korvetta-xx`): drop the TLD part
     return re.sub(r"-[a-z]{2,3}$", "", slug)
 
 
@@ -969,7 +1003,6 @@ def _ts_ms(s):
     if not isinstance(s, str):
         return None
     try:
-        import datetime
         return int(datetime.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp() * 1000)
     except ValueError:
         return None
@@ -1029,7 +1062,6 @@ def _is_human(d):
 
 def auto_continue_ms(hm, notice_ms):
     """ms of the first `hm` (box local time, as Claude prints it) after the notice, or None."""
-    import datetime
     if not hm or not notice_ms:
         return None
     try:
@@ -1041,6 +1073,12 @@ def auto_continue_ms(hm, notice_ms):
     if t.timestamp() * 1000 < notice_ms - 60000:
         t += datetime.timedelta(days=1)
     return int(t.timestamp() * 1000)
+
+
+def auto_continue_hm_cz(lim):
+    """When the session goes on by itself, by Lukáš's clock (Claude prints the box's)."""
+    ms = _int(lim.get("autoContinueMs"))
+    return hm(ms) if ms else lim.get("autoContinue")
 
 
 def auto_continue_live(lim, now_ms):
@@ -1918,7 +1956,7 @@ def _attention(s, fs, ti, now_ms):
     if state == "waiting":
         return {"kind": "waiting", "text": s.get("waitingFor") or "", "since": s["stateSince"]}
     last = fs.get("last") or {}
-    # bgq (live 24.–25. 11.: 5 questions missed for 45–73 min, ai-yolo--second and music-seeker-yolo--dj): a turn that
+    # bgq (live 24.–25. 11.: 5 questions missed for 45–73 min, ai-yolo--second and hudebni-atlas-yolo--dj): a turn that
     # ended with a question while its agents or shells still run (stop bg -> state bg; the registry's `shell`; `busy`
     # after a stop bg) asks Lukáš as much as an idle one. Only while the stop is the LAST event: a `work` after it is a
     # new turn, and the question no longer stands.

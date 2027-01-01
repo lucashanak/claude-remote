@@ -399,8 +399,9 @@ suspend fun launchSession(
   `sendInput`, `sendBytes` and `sendClaudeCommand` print "Not connected — not sent" and keep nothing. Three rounds
   showed a delayed send cannot be made safe — "1⏎" typed at a frozen dialog answered whatever dialog was open when the
   tab came back (the background retry reconnects without a bound); the prompt token is gone after a loss; the UI sends
-  keys as "messages"; order; a killed process. Replies from the watch, the notifications and the quick reply are not
-  input of the tab: they go over exec through `sendReply` + `ReplyGuard`, unchanged.
+  keys as "messages"; order; a killed process. The one exception is a terminal over crd: printable text waits for its image, at most 2 s,
+  and goes only into Claude's input box ("Typing at once" below). Replies from the watch, the notifications and the quick reply are not
+  input of the tab: they go over exec through `sendReply` + `ReplyGuard` (`docs/architecture.md` "A text from a notification, the watch or the Velín").
 - **One input queue per SSH connection, in call order.** `SshManager.sendInput` / `sendBytes` only append to the
   connection's queue (never block, never write, safe on Android's main thread); one coroutine writes it. A coroutine per
   send behind a mutex did not keep the order (desktop: `<AbCdEf>` arrived as `<AbCdf>E`, so an Enter could overtake its
@@ -413,8 +414,8 @@ suspend fun launchSession(
     answer) and then:
     - no answer and silence of 5 s + (bytes written in the last 30-60 s) / 20 kB/s, at most 30 s (any incoming byte
       starts it anew; `LinkPulse`: the socket streams of `TransportWriteGuard`, the pipe of `CloudflareProxy`): the
-      transport is dead. Only this verdict reports the pooled transport dead, and closes its socket (else the pool's disconnect
-      waits behind the write stuck in it). A key into a dead link: about 5 s; but the
+      transport is dead. Only this verdict reports the pooled transport dead, and closes its socket (else whatever writes on
+      it next waits behind the stuck write). It is given also when the tab was closed meanwhile ("Coming back sooner"). A key into a dead link: about 5 s; but the
       bytes counted include delivered ones, so within a minute of an upload or a paste over ~500 kB (also in the middle
       of one) it takes up to 30 s;
     - answered, and the piece still does not move 5 s later: the program does not read. Only this tab's channel is closed
@@ -759,7 +760,7 @@ Tailscale strike rule and reconnects after a backoff.
   - Accepted limits: a direct path that is slower than 1.8 s without a freeze (phone log 9.-24. 12.: 4 of 436
     successful probes) goes over Cloudflare for whoever gives up; a wave can then split over both paths (channels are
     counted per transport, so it costs transports only). On a mobile-to-Wi-Fi start the exec transport may already have
-    taken Cloudflare before Wi-Fi appeared; it returns by its reroute probes.
+    taken Cloudflare before Wi-Fi appeared; it returns by the probe that `onAvailable` starts.
   The exec transport resolves inside `withContext(ResolveForExec)` and does not take a cached decision that
   came from a FAILED probe (the tabs take it for 10 s): it joins the running probe or starts one, and every attempt
   may wait its 1.8 s again. Its reroute probe adds `ResolveFully` and waits for the probe's own answer (it runs
@@ -769,8 +770,8 @@ Tailscale strike rule and reconnects after a backoff.
   it has lived 60 s, at most one probe (a fresh `resolve` as the exec transport) per 60 s, only in the foreground,
   never within 5 min of the last move or tried move (`ExecTransportPolicy.REROUTE_*`). Two probes IN A ROW that
   offer the direct endpoint move it, make-before-break: lease the new transport, publish it (`generation++`, state
-  `Up(newVia)`), move the port forwards, and let the old transport go 5 s later. A failed move keeps the old transport
-  and is no strike. The probe runs detached, so a death is still noticed while it runs; a gap of more than 30 s
+  `Up(newVia)`), move the port forwards, and let the old transport go 5 s later (later while a transfer runs on it). A failed move keeps the old transport
+  and is no strike. A new default network is asked about at once ("Coming back sooner"). The probe runs detached, so a death is still noticed while it runs; a gap of more than 30 s
   between two watch passes (a wake from Doze) restarts the schedule, so the wake adds no probe to its reconnect wave.
 - A `DownNetwork` nudge (from `session()`/`await()`) is limited to once per 2 s in the foreground
   and once per half retry period in the background, so a poller does not turn the slow
@@ -808,6 +809,89 @@ Tailscale strike rule and reconnects after a backoff.
   sshd frees both in one cancel), the forward would be bound on the other family only: jsch counts it bound, nothing
   retries it, and clients of the held family are refused until the transport ends. It is not bound on `127.0.0.1`
   explicitly, because that would drop the ::1 listener that `localhost` clients may try first.
+
+### Coming back sooner
+
+- **A new connection takes no input before the old one's surely ended.** Both type into the same tmux session, so a late "1" or
+  Enter of the old one could confirm another dialog. `SshManager.connect` gets what it types into (`into`: tab and tmux session;
+  either one names it) and, once its channel is open and before anything is written to it, waits in
+  `ServerTransportPool.awaitOldInput` until every closed shell of the same target is over. Over means:
+  - sshd closed the channel. It does so only once the pty took all input that came before our CLOSE. JSch's `Channel.disconnect`
+    forgets the channel before the answer comes, so shells are `com.jcraft.jsch.WatchedShell`: it sends the CLOSE, is read on
+    until sshd answers and tells sshd's CLOSE from the end of its own session;
+  - or the transport's socket is closed. All our sockets have `SO_LINGER 0` (`TransportWriteGuard`, the WebSocket of
+    `CloudflareProxy`): closed, they drop what was not sent, where the kernel would go on delivering it for minutes.
+    **Over Cloudflare or another tunnel (Tailscale) this is not certain:** what the tunnel has taken over it may still deliver
+    after the new connection's input, a single key too. Only sshd's CLOSE is certain there.
+  An end not confirmed 5 s after the close (`OLD_INPUT_WAIT_MS`, counted from the close, not from the new connection) costs the
+  whole transport: its socket is closed, and the tabs that ride it reconnect (their input stood in the same socket). When not
+  even that can be done the connect fails. Meanwhile the tab is not ACTIVE: it shows "Reconnecting", what is typed is refused with
+  "Not connected — not sent", nothing is kept for later. ET, mosh and a terminal over crd wait at the same place
+  (`SessionOrchestrator.awaitOldInput`). The closed shells are kept per process, not per pool: a recreated Android activity builds a
+  new orchestrator with pools of its own, and `shutdown()` announces the replaced one's shells (`announceEnd`) before it lets their
+  last input land. The 5 s count from that announcement, so a big paste over a slow link has 5 s to land instead of 10 s when the
+  new activity opens the same session again; counted from the close itself, the new shell would wait up to 15 s.
+  An old shell belongs to the machine, not to the server entry: one saved twice (its LAN address and its tunnel) is
+  known by its host key (`Machine`), or by the address when the two entries saved keys of different types. Another machine with a
+  session of the same name does not wait. An ordinary reconnect takes no longer for it: the old shell's end is confirmed while the new channel opens.
+- **What goes in another way is refused while an old shell may still type** (`ConnectionRegistry.oldInputPending`): a chat message
+  or Escape over crd, a checked reply (notification, watch, Velín, Jarvis) and a step of the dialog card. All of them work without
+  the tab's terminal, so nothing else holds them back. It is one look, no wait: nothing is sent, put off or sent another way, a
+  message stays in the strip as "Nedošlo", from where it can go back into the field. An end not confirmed after 5 s is closed by that
+  look too, so the next try passes. A shell counts as old from its loss (a write given up, a full input queue), not only from its
+  `disconnect()`, which for a tab parked in the background comes with the return. The 5 s run from the loss too, for sshd is asked
+  to close the shell right then; by themselves they cost nobody anything. Only a new connection to that very session, or an answer
+  or message for it, closes the transport over an unconfirmed end, and its neighbours with it. That the card and "Ano"
+  compare the screen in the same step as the key is not enough: it proves which dialog this key goes to, while the old input
+  comes behind it, into the next one. A text reply does not compare the screen at all.
+- **A tab closed while it connects keeps nothing.** `disconnect()` may come before the pool has a lease to give back; the connect
+  gives it back itself once the handshake ends (`SshManager.giveUp`), also when its caller was cancelled.
+- **Closing a tab never waits for a dead link.** A tab's CLOSE is a packet, and it waits behind a write stuck in the socket.
+  `SshManager.disconnect` waits 1 s for it to go out (`CLOSE_WAIT_MS`; not at all when another tab of the transport already waits),
+  then leaves the closing to the background and tells the pool (`ServerTransportPool.abandon`):
+  - other tabs still ride the transport: it stays, and the closed one keeps its slot until sshd confirmed its close. Nobody
+    new is leased onto it meanwhile. It is closed on the write watchdog's verdict, which the closed tab's own stuck write still
+    gives, so a quiet sibling learns of the dead link: "dead" (silence, see "One input queue"), or a piece still not written after
+    60 s although the server is heard, for nothing else would end the closed shell; or when a new connection to the closed tab's
+    session needs it (above);
+  - only such tabs are left: the pool forgets the transport and closes its socket at once.
+  A transport of the tab's own (no pool) loses its socket the same way. The next connection of the same `SshManager` shares nothing
+  with the one still closing (end flag, write lock, lease, session), and nothing the closed one still reads is shown or answered.
+- **The last tab's last input still lands.** A CLOSE that went out is not yet an input that arrived, and closing the socket would
+  drop it. So a transport whose last tab was closed stays until sshd confirmed the close, at most 30 s (`LANDING_MS`), out of the pool.
+- **No `disconnect()` under the pool's lock.** Under it a transport is only taken off the list; the disconnect runs in the
+  background, and after 300 ms (`CUT_WAIT_MS`) its socket is closed (`LinkPulse.abort`): a dead link nobody reported yet still looks
+  usable, and a `disconnect()` waits behind a write stuck in it (an upload on the exec transport), once for over 90 s. Transports
+  known to be dead, and all of them in `teardownAll`, lose their socket first. Over Cloudflare `abort` cancels the WebSocket.
+- **A new exec transport ends the CRP backoff** (`CrpTransport.awaitReplaced`): another transport than the one of the last attempt
+  runs now (a look, no lease). One attempt per transport: the next failure on the same
+  one waits the whole backoff. Not cut: the waits the daemon asked for (`busy`, `shutdown`, `superseded`), `proto`, `stale`,
+  `gap`, `daemon-down`, and the cap of 6 attempts in 10 min, which also keeps a relay that kills its transport from looping.
+- **A new default network while the exec transport is on the fallback** (`onNetworkAvailable`): one probe at once, whatever the
+  60 s dwell, the pace and the 5 min cooldown say, and one good answer moves it (make-before-break as in F1). It takes no decision
+  made before the network came. A burst of `onAvailable` makes one move, and within 30 s of a move the next edge waits
+  (`REROUTE_EDGE_SPACING_MS`: a Wi-Fi that flaps); in the background the probe waits for the foreground; an edge seen on the direct
+  path is forgotten. A bad answer counts as the periodic probe of its minute. Every move lets a transfer on the old transport (stdin
+  pump, SFTP: `TransportBusy`) finish, at most 10 min (`REROUTE_TRANSFER_MS`); closing the server ends that transport too.
+- Known limits:
+  - what has already left for a tunnel (cloudflared, Tailscale) or is on its way in the network cannot be taken back. A closed
+    socket's reset goes the same way behind it, so on a direct path it normally arrives before the new connection is through;
+  - two entries of one machine that saved host keys of different types and reach it at different addresses are not known to be one;
+    two machines with the same host key (a clone) count as one, and at worst wait for each other;
+  - a restart of Claude, an account switch and the confirmation of "This session belongs to another account" after it (`OwnerDialog`)
+    do not ask about old input;
+  - an end is unconfirmed also when all input had landed before the link died: then up to 5 s of refusals for nothing. `endInput` is no
+    proof of the contrary: it goes by a time measured for sshd to pass the input on, not by sshd's word;
+  - an old shell is known by its tab or its session's name: a session renamed and then opened in another tab is not recognised;
+  - only shells are watched, not an ET client's input that is already in its forwarded port. The way from crd to SSH needs no watch:
+    a key over crd expires 5 s after it was sent, by the daemon's clock, and the tab falls back to SSH only after 10 s;
+  - input still in the socket when its transport is closed is lost, that of the sibling tabs too;
+  - the write watchdog of a closed tab ends after 60 s with the server heard: where the closed tab wrote nothing, a link that dies
+    is noticed by the keepalive or by the next tab that types;
+  - a stuck write that is no tab input (an upload on a tab's transport) has no watchdog, so with a quiet sibling left the transport
+    stays until that one types;
+  - a command without stdin that runs longer than 5 s on the old exec transport is still cut by a move, and so is the CRP connection,
+    which then reconnects at once.
 
 ### Why a transport ended
 
@@ -1519,9 +1603,9 @@ server through the server's exec transport instead of borrowing a tab's shell:
 With "Use crd" switched on for a server (Settings, only while a status read at this opening says crd is installed
 and active) seven read-only probes may ride the relay daemon `crd` (`docs/crd.md`) instead of opening an exec
 channel each: `reconcile`, `git.status`, `health`, `redraw`, `probe.has-session`, `probe.transcript`, `remote.scroll`
-(`crp/layer/TaggedExec.kt`). Everything else — every write (rename, favorites, tombstones, close, launch, restore,
-`cr-session` install), `logship`, uploads, streams — stays on the exec transport ("Stage A"; the chat's messages have
-their own way, "Chat messages over crd" below), and
+(`crp/layer/TaggedExec.kt`). With `crd-cmd` on as well, eleven more reads and four writes do ("Small commands over crd"
+below). Everything else — rename, tombstones, close, launch, restore, `cr-session` install, uploads — stays on the
+exec transport ("Stage A"; the chat's messages have their own way, "Chat messages over crd" below), and
 `ExecPortTableTest` keeps a generated table of every exec site so a new site or a moved tag fails a test.
 
 - **Permit.** A server with crd on keeps the same 8 channels it had: SHORT 5 + LONG 2 + CRP 1
@@ -1564,7 +1648,7 @@ their own way, "Chat messages over crd" below), and
 - **Routing.** Only `ConnectionRegistry.execRun`/`execRead` with a `tag` offer a call to the layer (`CrpLayer.route`),
   and only while exec routing is active. A call CRP did not run (not up yet — the first call starts the connection
   and never waits for it —, a pre-scan refusal such as a hostile session name, `E_DENIED`, `E_BUSY` of a one-off, the
-  flag off, a parity switch, a tag that is none of the seven — one line `CRP <server> untagged tag=<t>`) takes the
+  flag off, a parity switch, a tag that is not in `TaggedExec` — one line `CRP <server> untagged tag=<t>`) takes the
   exec transport with its budget minus the time CRP took — and, when the exec transport is not up, the tab fallback
   with that same budget minus CRP's time: never a new budget behind CRP's time, and never less for Stage A's own wait
   for its transport (`upWaitMs` while it connects; the tab fallback of an untagged call does not lose it either, N2-3).
@@ -1582,8 +1666,9 @@ their own way, "Chat messages over crd" below), and
   A. `health` over CRP measures the daemon's round trip, not a channel open.
 - **Parity.** A negative probe answer over CRP (`probe.has-session` / `probe.transcript` "NO") is asked again on Stage
   A before launch or attach act on it, and only Stage A's answer is ever acted on. Only a clear positive answer of
-  Stage A contradicts the daemon: its answer counts and the tag stays on Stage A for that server until the app
-  restarts (`CRP <server> parity tag=<t>`). A confirmation that cannot run (no slot, a timeout below the route's
+  Stage A contradicts the daemon: its answer counts. The second contradiction in a row (within 30 min, over the same connection,
+  no answer in between that stood on its own) puts the tag on Stage A for that server for 30 min or until the next connection,
+  whichever comes first (`CRP <server> parity tag=<t>`). A confirmation that cannot run (no slot, a timeout below the route's
   floor, IO, no transport) or that answers empty or cut off is no answer: the daemon's negative stays unconfirmed and
   the call ends exactly as it would without CRP — its exception (a has-session probe then fails open: alive) or the
   tab fallback — and counts no parity. The tab fallback is Stage A by another route: its clear positive answer
@@ -1591,11 +1676,11 @@ their own way, "Chat messages over crd" below), and
   budget for the confirmation: below the floor it is unknown. The daemon's children never take `TMUX_TMPDIR` (or any variable outside `PreludeEnv`) from the exec side
   (`crd/internal/client/client.go`): a daemon started in another environment answers "NO" for a live session, and
   parity is what catches it (`CrdIntegrationTest.aDaemonInAnotherTmuxEnvironmentIsCaughtByParity`). A real change
-  that races a CRP "NO" (the session appears between the two reads) switches the tag off as well — fail-safe, it
-  costs only the relay for that tag (review B2a-1 RK-12).
+  that races a CRP "NO" (the session appears between the two reads) is one contradiction and changes nothing.
 - **Fallback causes and Off.** `absent` (exit 127 before the magic), `version`, `off` (`~/.claude-remote/crd.off`)
   park the connection until the next bootstrap or app start; `hung`, `proto` are strikes (3 in 10 min ⇒ Off until the
-  app restarts, as a repeated `superseded` is); `eof`, `daemon-down`, `timeout` back off; `shim-held` waits for the
+  app restarts, as a repeated `superseded` is); `eof`, `daemon-down`, `timeout` back off (a new exec transport ends some of
+  these waits, "Coming back sooner"); `shim-held` waits for the
   stuck shim's permit (Permit above) without an attempt or a strike. Strike-Off, the `E_DENIED`
   counts and the parity switches live as long as the process (`CrpProcessState`), not the orchestrator an activity
   recreation replaces; switching crd off and on again does not lift them. Without the JSch window field (below), or
@@ -1666,6 +1751,8 @@ is what it was before (`ChatThroughCrdTest.withCrdInOffEveryWriteIsTodays`).
   `/login` and its code, `/limit-reset`, terminal keys, an empty Enter (only the terminal view sends one), the "y"/"n"
   buttons, the dialog card (its own script over exec, [architecture.md](architecture.md#dialog-cards)), the command palette,
   Jarvis, the watch and the notifications.
+- **Not beside an old shell.** While a closed shell of the session may still deliver what was typed into it, the message is
+  refused, never put off or typed into the terminal instead ("Coming back sooner").
 - **The frame.** One IN = one whole message (`<text>\r`) or one Escape byte, at most 32 768 bytes with the Enter
   (`CrpInputText`; a longer message takes the terminal). Line ends become `\n`, other control characters go. `iseq` counts per
   connection across all sessions and is allocated and written under one lock (`CrpLink.input`); `exp` is the daemon's clock
@@ -1735,8 +1822,56 @@ terminals within a second and leaves the rest of crd; `crd.off` ends all. A serv
   detector: the dialog waits on, and its terminal stays with the reason above it. Taken, but told "neodesláno" later (`lost`), the state
   from before the key comes back with its prompt, unless the activity, the prompt or a hook event has changed since; the hold of the
   notification does not, so the dialog may alert again. After "možná nedošlo" WORKING stays.
-- **Typing at once.** After the terminal has shown itself, keys are refused until its first image is ACKed, and then until 1 s has passed
-  without a key (`QUIET_MS`): who types on without a pause gets nothing in.
+- **Typing at once.** Until the first image is ACKed nothing goes in. Printable text the user types into the emulator meanwhile waits
+  (`CrpTermLink.early`; also from the switch until the platform's kick brings the SUB), at most 2 s from its first key (`HOLD_MS`) and
+  1 KiB, and only while the app knows of no dialog. Once the image is worked in, the emulator's screen is read (`ClaudeInputBox`, the rules
+  of `crd/internal/input/screen.go`): Claude's input box, at most 3 rows high, with the cursor in it, and no dialog
+  below it or put aside above it = all of it goes in, in order and once, and what is typed on goes behind it. The cursor tells the box
+  from one in printed text, below which another program may wait for a single key. Last the app is asked again: a dialog it has heard of
+  meanwhile (a hook event, the transcript) is a no. In the box text without an Enter confirms nothing. An answer about an older screen
+  or gen does not count.
+  - Anything else drops all that waits, itself included, and says how many: Enter, Escape, Tab, Backspace, an arrow, a paste, Alt+a key,
+    what the app types itself; no box (bash, vim, Claude's `!` mode, a dialog); 2 s over; the tab left,
+    the connection lost, a new gen. Ctrl-C drops it too and goes by its own rule; the mouse and the focus drop nothing.
+  - A lost key is a hole: what follows is refused until 1 s has passed without a key (`QUIET_MS`), so no Enter sends the rest of a
+    cut text. Every refused key is in the count of the line above the terminal ("Neodesláno (20×)").
+  - Known limit: a dialog that opens between the look and the daemon's write gets the text, as it gets any live key. The look is at
+    an image the daemon took half a round trip before, and the keys take the other half: a whole round trip and the emulator's work.
+    With `term.see` (crd 0.5.0) the text says that it belongs into the box, and the daemon looks again as it writes ("What the
+    user saw"). Without it text with a digit of any script is not held at all: in the dialogs of Claude 2.1.358 only digits answer without
+    an Enter (Bash 1-4, Edit 1-3, a plan and a question 1-2), and a held "1" approved a tool the user had not seen. The digit takes all the
+    text around it with it, as in "ab1" or "mam 2 body". Letters that get into such a dialog may move the choice (j, k), tick a box (a
+    space), go into its free field, or put the dialog aside and stand in the input box; the app does not tell of a key a dialog swallowed.
+- **What the user saw** (`term.see`, `docs/crd.md`). What the user types into the emulator says what the display showed at the press
+  (`ClaudeInputBox.seen`, `TIN.see`), and the daemon writes it only while the screen still shows that. The display is read behind the
+  emulator's work, at most every 100 ms, and no key waits for it.
+  - `box`: Claude's input box with the cursor in it (any height, clipped, `!` mode, below a dialog put aside). `none`: no dialog
+    the user could answer: a shell, an editor, a screen it does not know, or a display not read yet. So the first key behind a new image, which
+    comes before the first look, answers no dialog. Keys and pastes say both; a click, a drag and the wheel say nothing (crd ends the
+    connection for it, `docs/crd.md`).
+  - `dialog` with the sum of its rows and options, `part` when its top edge is not on the display (`docs/crd.md`): only what may approve says it (`CrpTermRun.answers`): a digit 1 to 9 (also of full width) outside of an escape sequence, an Enter, Ctrl+Enter,
+    Shift+Tab, and a paste with a digit or an Enter. Shift+Tab approves an edit and a plan. Every key was tried on every kind of dialog of Claude 2.1.358, the table is in
+    `docs/crd.md` ("What answers a dialog"); a click of the mouse can approve too and is not covered. `j`, `k` and the arrows move the choice and a space ticks one, so those may still reach a dialog that came meanwhile.
+  - A dialog counts as seen 300 ms after it came on the display (`SEE_MS`); a key before that names what was there before it. So the box
+    counts that long after it has gone. The box itself, or that a dialog is gone, counts at once.
+  - The keys of the bar and the palette say the same as the keyboard: the mode button (Shift+Tab), "y" and Enter, and so does the text of a message with its Enter
+    (`ClaudeControlService.sendClaudeCommand`, `typeKey`), a command typed key by key (`sendSlashCommand`) and the code of a login (`submitLoginCode`). Ctrl-C alone and an Escape or an arrow
+    from outside the terminal say nothing.
+  - `E_TERM_SEEN`: "obrazovka se mezitím změnila", counted and handled like any refused key: a new image by itself, 1 s without a key,
+    nothing sent again. So an answer within 300 to 400 ms of a dialog's appearance is refused.
+  - An answer to a `part` is one: a further digit or Enter is not sent ("dialog není vidět celý a jednu klávesu už dostal…", `CrdTabs.CUT`) until the display
+    changes or 1 s has passed without a key. The next dialog may look the same down there, and a second press, or a key held down,
+    would approve it. Another size of the display shows another part of the same dialog, so around the answer it does not count as a change.
+    Where the pointer is on an option with the user's own words (`CrpSee.words`), digits belong to them and all of the text goes in; the Enter behind it is an answer.
+  - A second Enter for the very same dialog within 1 s of the first, with no other key between them, is not sent either ("Enter už tu odpověděl…", `CrdTabs.TWICE`):
+    the next question may be the same to the letter, with the pointer back on its first option.
+  - Two such refusals in a row that nothing explains let keys in without `see` (`see off cause=mismatch` in the log), or a screen the emulator shows otherwise than
+    tmux would lock the tab. One counts only when the key named the box or no dialog, the display still shows that as the refusal comes, and
+    the key was sent after the refusal before it. What may approve never goes without, and neither does anything for a dialog: a dialog
+    the two do not agree on is answered by Escape or by the card in the chat. It ends with the first key let in and with every change of the display.
+  - Not covered: SSH and an older crd (at a round trip of 300 ms a live "1" pressed up to 0.15-0.18 s before the dialog was drawn approved it:
+    crd 0.4.0 18 of 38 tries, SSH 17 of 50), a dialog whose options have no numbers (the question about a folder, a very narrow pane), the
+    next dialog when it is the same to the letter and more than 1 s or another key later, or answered by a digit, or differs only in what Claude itself cuts off ("↑ 3 more lines").
 - **Where lost keys are told.** Above the terminal while it is on the display. Else where the user is: in the chat of the active tab
   (`OutgoingStrip`), or above the terminal of the active tab, naming the other one. The line above their own terminal stays until
   that is shown.
@@ -1778,8 +1913,8 @@ terminals within a second and leaves the rest of crd; `crd.off` ends all. A serv
   10 s), `hidden` (the chat), `no-link`. `image-<word>`: crd was free to go, but the image on its way was not taken, for `input`, a
   `reply` or a `mouse` report the shell was just taking, a key (`typing`), another `size`, the user who `left`, a session `renamed`,
   or any word above.
-- **The mouse without a button** (SGR 35, JediTerm 3.64 says 3; also with modifiers) is not sent: crd 0.4.0 refuses it. Drags and the
-  wheel are.
+- **The mouse without a button** (SGR 35, JediTerm 3.64 says 3) is sent only to a crd with `term.see`: one at a time, at most every
+  100 ms, the last one wins, none is told. crd 0.4.0 refuses it, and with modifiers every crd does. Drags and the wheel always go.
 - **An answer of the emulator** belongs to the tab whose output asked (`SessionOrchestrator.emulatorReplied`). That output may wait in the
   emulator's queue while the user goes to another tab; then the answer is dropped, or the program there would get it as keys.
 - **Unknown keys** are refused here (`CrpTermKeys.KNOWN`, the daemon's table), for a refusal of the daemon would stop the input.
@@ -1789,6 +1924,57 @@ terminals within a second and leaves the rest of crd; `crd.off` ends all. A serv
 
 Tests: `CrpTermLinkTest`, `CrpTermHealingTest`, `CrdTabsTest`, `CrdTabWiringTest` against fakes, `TermCrdIntegrationTest` with the
 real daemon and tmux (`CRD_OLD_BIN` = a crd 0.3.0 for the daemon without `term.pty`; skipped without it).
+
+### Small commands over crd (`rpc.cmd`, batch B7)
+
+Off by default. On for a server only while crd is on there and `client-flags.json` lists `crd-cmd` (`Effective.crdCmd`); `off` wins,
+at the bootstrap or within 10 min. The instant brake is `crd.off`. It needs a daemon that offers `rpc.cmd` (0.5.0); an older one is
+sent none of these tags, `logship` included. The app always asks for the feature, so the switch never reconnects.
+
+- **What goes there.** `TaggedExec.CMD`: the reads `manifest.read`, `close.state`, `closed.list`, `sess.list`, `pane.probe`, `dir.list`,
+  `cmds.list`, `history.list`, `accounts.list`, `omc.status`, `claudemd.read`, and the writes `fav.write`, `fav.move`, `claudemd.save`,
+  `logship`. Limits, templates and `exp`: `docs/crd.md` "rpc.cmd". `ExecPortTableTest` has every site.
+- **What never does.** `pruneStaleTabs` (it forgets tabs by what it reads), the full account list, usage, and everything that makes,
+  renames, closes or restores a session.
+- **One way.** `CrpLayer.route` asks for the switch, `CrpRemoteExec` asks the connection for the feature, and `crpNext` alone decides what
+  follows an answer, for `ConnectionRegistry.execRun`/`execRead`, `crpWriteOnly` (the log) and `CrpFirst.read` (the places with a session
+  of their own). Stage A gets the caller's time minus what crd took. The seven older tags keep the rules above.
+- **Time for Stage A.** A one-off read gives crd its time minus twice the floor of an open on the route (Cloudflare 3 s, LAN 0.6 s: to
+  open and to answer), but at least half of it. So a crd that goes silent never turns a read into "no answer" while SSH works;
+  for `close.state` that would make a session again that another device closed. A periodic read gives crd all of its time.
+
+| crd said | one-off read | periodic read | `claudemd.save` | `fav.*` | `logship` |
+|---|---|---|---|---|---|
+| it did not run | Stage A | Stage A, skipped when crd is full | Stage A | Stage A | fail |
+| `E_EXPIRED` | – | – | Stage A | Stage A | fail |
+| unknown: lost, timed out, `E_OUTPUT`, `rc < 0` | Stage A once | skipped | Stage A once, the same save | fail | fail |
+| a negative answer | confirmed on Stage A | confirmed on Stage A | – | – | – |
+
+- **A negative answer** (no such session, a tombstone, an open tab missing from a listing, no CLAUDE.md) is never acted on until Stage A
+  says the same. A confirmation that cannot run is "unknown", never "not there". A clear positive one is a parity mismatch;
+  the second in a row puts the tag on Stage A for a while ("Parity" above).
+- **A write whose answer was lost** may run until its `exp` (at most 15 s). `WriteFence` holds back every other write of its group (`fav`,
+  `claudemd`, `logship`) on that server, over either way, until 2 s after it; a rename waits for `fav`, for it moves the mark. The same save
+  of CLAUDE.md goes to Stage A at once. The fence is in memory: an app that ends forgets it, and another device does not know of it.
+- **Priority marks.** A write without an answer is not repeated; the store takes the wish back and says so, and the next tap for that name is
+  always sent.
+- **The log** (`LogShipper`). Over crd a flush goes in pieces of whole lines of at most 16 KiB; every other way it is one call, as before. The
+  first piece that fails ends the flush, the rest goes back to the front of the buffer, and the next flush goes whole over Stage A, after the
+  fence. A lost piece can be in the file twice. `logship` never starts a crd connection and never writes a line of its own:
+  ` | logship fail=<n>` at the end of the next `exec stats` line is all.
+- **Clocks.** `exp` is the monotonic end of the call plus the smallest measured distance to the daemon's clock, so a jump of the wall clock
+  does not move it. After a sleep the monotonic clock did not count (a phone, a desktop) a write expires early: it certainly did not run
+  and goes to Stage A with the rest of its time. After the second one in a row all writes of that connection do, for 30 min.
+- **A history that is not whole.** `ClaudeHistoryScanner.buildCommand` ends with `__CR_HISTORY_END__` only when no program behind the list (`find`,
+  `grep`, `sort`, `head`, `cut`, `tail`, `jq`) was killed, ran out of memory or failed to start (status 126 and more; not SIGPIPE), and
+  an empty list only when `find` read every directory. A transcript `jq` cannot read costs its own row or preview only. The scan has
+  30 s (crd 27 s of them on Cloudflare, 7.5 s measured over 366 transcripts at load 39). Without the
+  line crd's answer is asked for once on Stage A (no parity mismatch); when that has none either, or nobody answered, the history shows
+  what came and says "Seznam je neúplný" with the server's name. The same holds without crd
+  (`TestCmdHistoryListsUnderMemoryPressure`, `ClaudeHistoryScannerShellTest`).
+
+Tests: `CrpFirstStateTest`, `CrpFirstTest`, `WriteFenceTest`, `CmdTagSitesTest`, `CmdOverCrdSitesTest` against fakes, `CmdCrdIntegrationTest`
+with the real daemon, `TestCmd*` in `crd/internal/itest`.
 
 ### Reconcile
 

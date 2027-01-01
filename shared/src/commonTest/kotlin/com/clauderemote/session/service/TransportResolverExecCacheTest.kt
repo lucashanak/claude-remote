@@ -99,7 +99,7 @@ class TransportResolverExecCacheTest {
     @Test fun twoTransportsDyingTogetherAreStillTwoStrikes() {
         val r = resolver()
         val base = SshServer(id = "s", name = "box", host = "ssh.example.org", username = "u",
-            useCloudflareProxy = true, tailscaleHost = "192.168.1.7", transport = ServerTransport.TAILSCALE)
+            useCloudflareProxy = true, tailscaleHost = "192.0.2.7", transport = ServerTransport.TAILSCALE)
         val ts = base.forTransport(ServerTransport.TAILSCALE)
         val a = Any(); val b = Any()
         val tabs = (1..6).map { tab("t$it", base) }
@@ -112,7 +112,7 @@ class TransportResolverExecCacheTest {
     @Test fun theSameTransportReportedAgainAfterTheWindowIsANewStrike() {
         val r = resolver()
         val base = SshServer(id = "s", name = "box", host = "ssh.example.org", username = "u",
-            useCloudflareProxy = true, tailscaleHost = "192.168.1.7", transport = ServerTransport.TAILSCALE)
+            useCloudflareProxy = true, tailscaleHost = "192.0.2.7", transport = ServerTransport.TAILSCALE)
         val ts = base.forTransport(ServerTransport.TAILSCALE)
         val a = Any()
         val t1 = tab("t1", base); val t2 = tab("t2", base)

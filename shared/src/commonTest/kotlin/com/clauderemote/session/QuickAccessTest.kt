@@ -195,4 +195,15 @@ class QuickAccessTest {
         assertEquals(QuickTarget.JARVIS, QuickAccess.authorize(QuickTarget.JARVIS_TALK, old), "only the newest is live")
         assertEquals(QuickTarget.JARVIS, QuickAccess.authorize(QuickTarget.JARVIS_TALK, new), "and the failed try used it")
     }
+
+    // The tile "Diktovat": the microphone opens only for this process' own intent, and nothing opens instead.
+    @Test fun aDictationNeedsItsOwnTokenAndIsElseNothing() {
+        assertNull(QuickAccess.authorize(QuickTarget.DICTATE, null))
+        assertNull(QuickAccess.authorize(QuickTarget.DICTATE, "guess"))
+        val t = QuickAccess.issueTalkToken(QuickTarget.DICTATE)
+        assertEquals(QuickTarget.DICTATE, QuickAccess.authorize(QuickTarget.DICTATE, t))
+        assertNull(QuickAccess.authorize(QuickTarget.DICTATE, t), "a replayed intent")
+        assertNull(QuickAccess.authorize(QuickTarget.DICTATE, QuickAccess.issueTalkToken()), "the token of the conversation")
+        assertEquals(QuickTarget.JARVIS, QuickAccess.authorize(QuickTarget.JARVIS_TALK, QuickAccess.issueTalkToken(QuickTarget.DICTATE)))
+    }
 }

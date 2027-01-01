@@ -85,6 +85,9 @@ Details live in `docs/`; this file only points at the places of truth and at the
 - **Drafts and attachments** — `ui/PromptDrafts.kt`, `storage/DraftStore.kt`, `ui/AttachFlow.kt`: a local file goes only
   after `PromptDrafts.stored`; login codes and API keys are never written; no `CAMERA` permission.
   `docs/architecture.md` "Drafts and the message field".
+- **Voice assistant** — app `voice/assistant/` + `ui/Voice*.kt`, server `tools/jarvis/{cr_voice,jarvisvoice}.py`: a dictated text goes
+  into a session only from a tap on "Odeslat", is never sent again by itself, and never answers a dialog; the wiki is only
+  appended to. Off: `~/.claude-remote/voice.off`. `docs/architecture.md` "Voice assistant".
 - **Priority sessions (★)** — one file on the server, `~/.claude-remote/favorites` (a tmux name per line; add/remove/move
   in `ManifestCommands` under `favorites.lock`, `grep -a`), read by every reconcile round in its `fav` section; the client side is
   `FavoriteSessionsStore` (wishes queue, ack = server truth). Details: `docs/architecture.md` "Priority sessions".
@@ -104,6 +107,9 @@ Details live in `docs/`; this file only points at the places of truth and at the
   foreground; `crd-tx` never on a crd older than 0.2.2). Way back: remove the key, or `~/.claude-remote/crd.off` for all of crd.
   Terminals (B7, crd 0.4.0): `crd-term` or `crd-term-desktop` in the same file, off by default, only over tmux 3.5a; off at once through
   `~/.claude-remote/crd-term.off`. Such a tab is ACTIVE with no `SshManager` (`docs/connection.md` "Terminals over crd").
+  Small commands (B7, crd 0.5.0): `crd-cmd` in the same file, off by default (`docs/connection.md` "Small commands over crd"). A write runs only
+  when it matches the daemon's template byte for byte: whoever changes `favoriteWrite`, `favoriteMove`, `saveFileCmd` or `remoteAppendCommand`
+  changes `gen.py`, `rpc/template.go` and `CrpPrescan.kt` with it (`DenyScanTest`). A new write in one of the groups goes through `WriteFence`.
   Clients log `ev stats`/`tx stats … route=crp|watcher|streamd`; the daemon logs to `~/.claude-remote/crd/crd.log`. Go 1.27.3 in
   `~/.local/go`; CI job `crd` runs `go test -race` and `CGO_ENABLED=0`, crdlint and the static-binary check.
 
@@ -115,6 +121,9 @@ Details live in `docs/`; this file only points at the places of truth and at the
   (root `build.gradle.kts`, `scripts/test-shims/tmux`, keep its exec bit). Never call tmux on the default socket from a test.
   A tmux server a test starts (`SshdFixture`, `DriftWorld`) gets the shims first on its PATH, so a pane never runs the real
   `~/.local/bin/claude`; keep it that way in any new fixture.
+  A `TMUX_TMPDIR` that does not exist (yet) = the LIVE socket: tmux silently takes `/tmp`. Create the directory first and check
+  it (`[ -d "$TMUX_TMPDIR" ] || exit 1`), give every tmux call of your own script an explicit `-S <own path>`, and never run
+  `kill-session` in a loop over `list-sessions`; clean up with `kill-server` on your own `-S`.
 - **Never create a symlink in a test that points outside the test's own temp root, and never use `File.deleteRecursively()` in tests**
   — Kotlin follows directory symlinks. On 2026-11-02 a test with `dirlink -> /tmp` deleted the live tmux socket; drift then relaunched
   all 51 sessions as duplicates. Use `testsupport/safeDeleteTree`; a syntax test enforces it.
@@ -158,7 +167,9 @@ Details live in `docs/`; this file only points at the places of truth and at the
   the dialog's numbered options are still on the screen (`ReplyGuard.serverCommand`, `tools/jarvis/jarvisapprove.py`).
   The newest hook event does not name the dialog on the screen (tools of one turn ask at once, a dialog is drawn before
   its hook ran): a Yes needs the event's text on the screen, and the key goes in the same tmux call that compares the
-  exact rows (`#{C/r:^…$}`; a substring finds `rm a` inside `rm a b`).
+  exact rows (`#{C/r:^…$}`; a substring finds `rm a` inside `rm a b`). A free text goes in only as a bracketed paste (a typed
+  digit picks an option), it and its Enter each in the tmux call that sees the input box; the Enter waits until the text is seen, no pause
+  replaces that. A voice item's claim is taken right before the paste and given back only when nothing was pasted for certain.
 - Generated shell: never a variable as the command (`$T tmux …`) — zsh does not word-split it; spell `timeout 3 tmux` in both branches.
 - `~/.cache/davka-a/sockguard.py` calls `tmux display` on the default socket: do not hand it to agents; take the server pid from `ss`.
 - Mutation runs: never a glob that matches your own runner (a recursion took the box to load 1400 on 2026-11-07); run mutants

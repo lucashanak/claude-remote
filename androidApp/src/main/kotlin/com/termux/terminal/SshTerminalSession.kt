@@ -2,6 +2,7 @@ package com.termux.terminal
 
 import com.clauderemote.session.RowSnapshot
 import com.clauderemote.session.ScreenStateSnapshot
+import java.text.Normalizer
 
 /**
  * A [TerminalSession] that is *not* backed by a local subprocess. Instead, SSH bytes
@@ -155,7 +156,7 @@ class SshTerminalSession(
     }
 
     /**
-     * Read the bottom [rowCount] rows of the rendered screen as a snapshot with
+     * Read the whole rendered screen as a snapshot with
      * per-cell foreground colors. MUST be called on the Android main thread —
      * the emulator is not thread-safe and all writes are funneled through
      * [mMainThreadHandler].
@@ -163,14 +164,13 @@ class SshTerminalSession(
      * Used by [com.clauderemote.session.ScreenStateClassifier] to distinguish
      * Claude's dark-red "working indicator" from idle chat content.
      */
-    fun readBottomRowsSnapshot(rowCount: Int = 16): ScreenStateSnapshot? {
+    fun readScreenSnapshot(): ScreenStateSnapshot? {
         val emu = mEmulator ?: return null
         val buffer = emu.screen ?: return null
         val cols = emu.mColumns
         val rows = emu.mRows
-        val startRow = (rows - rowCount).coerceAtLeast(0)
-        val result = ArrayList<RowSnapshot>(rows - startRow)
-        for (r in startRow until rows) {
+        val result = ArrayList<RowSnapshot>(rows)
+        for (r in 0 until rows) {
             val internal = buffer.externalToInternalRow(r)
             val termRow = buffer.mLines[internal]
             val text = CharArray(cols) { ' ' }
@@ -179,6 +179,9 @@ class SshTerminalSession(
                 for (c in 0 until cols) {
                     val idx = termRow.findStartOfColumn(c)
                     if (idx < termRow.mText.size) text[c] = termRow.mText[idx]
+                    // a letter with its marks behind it (NFD) is one sign, as JediTerm keeps it: `ClaudeInputBox.seen` tells it from the bare letter
+                    val end = termRow.findStartOfColumn(c + 1)
+                    if (end > idx + 1 && text[c].isLetter()) text[c] = Normalizer.normalize(String(termRow.mText, idx, end - idx), Normalizer.Form.NFC)[0]
                     val fg = TextStyle.decodeForeColor(termRow.getStyle(c))
                     reds[c] = isReddishFg(fg)
                 }
@@ -186,7 +189,7 @@ class SshTerminalSession(
             // null row (unallocated) → keep the all-space / all-false defaults, preserve alignment
             result.add(RowSnapshot(String(text), reds))
         }
-        return ScreenStateSnapshot(result, cols)
+        return ScreenStateSnapshot(result, cols, emu.cursorRow)
     }
 
     /**

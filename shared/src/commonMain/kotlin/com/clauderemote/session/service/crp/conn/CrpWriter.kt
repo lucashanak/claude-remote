@@ -20,7 +20,7 @@ internal class CrpNotSent(message: String) : java.io.IOException(message)
  * on the wire (a caller cancelled meanwhile does not stop it), so nothing overtakes a frame that started.
  *
  * Which waiting frame goes next (batch B7): the control frames (HELLO, BYE, PING, PONG, STATE) before the short ones
- * before the bulk ones, an RPC longer than one piece (a stdin). Within a class first come, first served; every type but RPC
+ * before the bulk ones, an RPC that carries a stdin or is longer than one piece. Within a class first come, first served; every type but RPC
  * has one class whatever its size, so the SUB/UNSUB/ACK of a stream and the INs keep their order. Two RPCs have none: a
  * caller that needs one waits for the first answer. The choice is made when the pipe has room, not when the frame
  * came: one that arrives while a bulk frame still waits for room goes first. No class starves: a frame at the head of
@@ -63,10 +63,14 @@ internal class CrpWriter(
         private const val SHORT = 1
         private const val BULK = 2
 
+        /** Bytes behind the header: length (4), type, flags, the header's length (2), the header. */
+        private fun hasBlob(frame: ByteArray): Boolean =
+            frame.size > 8 + ((frame[6].toInt() and 0xFF) shl 8 or (frame[7].toInt() and 0xFF))
+
         /** The class of an encoded frame, by the type byte behind its length; the HELLO alone comes behind the magic. */
         private fun classOf(frame: ByteArray): Int = when (CrpType.of(frame[4].toInt() and 0xFF)) {
             CrpType.BYE, CrpType.PING, CrpType.PONG, CrpType.STATE -> CONTROL
-            CrpType.RPC -> if (frame.size > CHUNK) BULK else SHORT
+            CrpType.RPC -> if (frame.size > CHUNK || hasBlob(frame)) BULK else SHORT
             else -> if (frame[0] == Crp.MAGIC[0]) CONTROL else SHORT
         }
     }

@@ -184,6 +184,8 @@ func TestTermPtyFrameRules(t *testing.T) {
 		{"tin-gen-string", TIN, C2S, `{"exp":1,"gen":"1","k":"k","n":1,"sid":"s"}`, x, "TIN.gen is not a valid integer"},
 		{"tin-n-negative", TIN, C2S, `{"exp":1,"gen":1,"k":"k","n":-1,"sid":"s"}`, x, "TIN.n is not a valid integer"},
 		{"tin-k-number", TIN, C2S, `{"exp":1,"gen":1,"k":1,"n":1,"sid":"s"}`, x, "TIN.k is not a string"},
+		{"tin-see", TIN, C2S, `{"exp":1,"gen":1,"k":"k","n":1,"see":"box","sid":"s"}`, x, ""},
+		{"tin-see-bool", TIN, C2S, `{"exp":1,"gen":1,"k":"k","n":1,"see":true,"sid":"s"}`, x, "TIN.see is not a string"},
 		{"tin-s2c", TIN, S2C, `{"exp":1,"gen":1,"k":"k","n":1,"sid":"s"}`, x, "in direction"},
 		{"tinack", TINACK, S2C, `{"from":1,"gen":1,"n":2,"sid":"s","st":"applied"}`, nil, ""},
 		{"tinack-no-from", TINACK, S2C, `{"gen":1,"n":2,"sid":"s","st":"applied"}`, nil, "without 'from'"},

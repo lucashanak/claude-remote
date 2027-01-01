@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -160,6 +161,8 @@ internal fun CRTopBar(
      * one row of chrome that mode keeps.
      */
     slim: Boolean = false,
+    /** The voice assistant's microphone; null hides it. */
+    onDictate: (() -> Unit)? = null,
     /** The Jarvis button (tap: Jarvis, long press / right click: [onVelin]); null hides it. */
     onJarvis: (() -> Unit)? = null,
     onVelin: (() -> Unit)? = null,
@@ -351,6 +354,12 @@ internal fun CRTopBar(
                         style = MaterialTheme.typography.titleMedium,
                         color = c.textDim
                     )
+                }
+            }
+
+            if (onDictate != null) {
+                IconButton(onClick = onDictate, modifier = Modifier.size(btn)) {
+                    Icon(Icons.Default.Mic, contentDescription = "Diktovat", tint = c.textDim, modifier = Modifier.size(18.dp))
                 }
             }
 
