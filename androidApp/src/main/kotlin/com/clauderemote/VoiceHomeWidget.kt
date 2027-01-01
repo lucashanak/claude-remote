@@ -158,7 +158,8 @@ class VoiceHomeWidget : AppWidgetProvider() {
             fit.rows.forEach { row ->
                 val r = RemoteViews(context.packageName, if (row.late) R.layout.voice_widget_row_late else R.layout.voice_widget_row)
                 r.setTextViewText(R.id.widget_row_text, row.text)
-                r.setTextViewText(R.id.widget_row_detail, row.detail.orEmpty())
+                r.setTextViewText(R.id.widget_row_detail, VoiceHome.shownDetail(row, widthDp, fontScale))
+                r.setContentDescription(R.id.widget_row_detail, row.detail)
                 v.addView(R.id.widget_rows, r)
             }
             return v

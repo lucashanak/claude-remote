@@ -400,4 +400,13 @@ class VoiceHomeTest {
         s.open(QuickTarget.ASK, true); runCurrent()
         assertEquals(listOf("start"), capture.calls, "a second tap does not end what is being said")
     }
+
+    @Test fun aNarrowWidgetLeavesTheRoomToTheTask() {
+        val late = VoiceHomeRow("zaplatit hosting", "po termínu · po 4. 1.", late = true)
+        assertEquals("po 4. 1.", VoiceHome.shownDetail(late, 180, 1f))
+        assertEquals("po termínu · po 4. 1.", VoiceHome.shownDetail(late, 320, 1f))
+        assertEquals("po 4. 1.", VoiceHome.shownDetail(late, 320, 1.6f))
+        assertEquals("po termínu", VoiceHome.shownDetail(late.copy(detail = "po termínu"), 180, 1f))
+        assertEquals("", VoiceHome.shownDetail(late.copy(detail = null), 180, 1f))
+    }
 }

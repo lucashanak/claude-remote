@@ -37,6 +37,8 @@ object VoiceHome {
     /** "Diktovat", the longest short label, in bold 14 sp at scale 1, with room to spare. */
     private const val SHORT_DP = 62
     private const val LONG_FROM_DP = 330
+    private const val LATE_WORDS_FROM_DP = 300
+    private const val LATE = "po termínu"
 
     fun labels(widthDp: Int, fontScale: Float, buttons: Int): VoiceHomeLabels {
         // the widget's padding, the gaps and the button's own padding
@@ -69,7 +71,7 @@ object VoiceHome {
             val d = VoiceTime.date(ms)
             return if (d.isBefore(today)) VoiceTime.day(d, now) else if (allDay) null else VoiceTime.clock(VoiceTime.time(ms))
         }
-        fun overdue(ms: Long, allDay: Boolean) = listOfNotNull("po termínu", detail(ms, allDay)).joinToString(" · ")
+        fun overdue(ms: Long, allDay: Boolean) = listOfNotNull(LATE, detail(ms, allDay)).joinToString(" · ")
         val dueCount = lists.dueToday.size + lists.todayReminders.size
         val counts = listOfNotNull(
             if (dueCount > 0) "Na dnes: $dueCount" else null,
@@ -90,6 +92,10 @@ object VoiceHome {
             if (locked) counts else if (rows.isEmpty()) "Dnes nic" else null, rows, age, QuickTarget.TASKS,
         )
     }
+
+    /** The row's detail as drawn: in a narrow widget the words would leave no room for the task, the colour and TalkBack say them. */
+    fun shownDetail(row: VoiceHomeRow, widthDp: Int, fontScale: Float): String =
+        row.detail.orEmpty().let { if (widthDp < LATE_WORDS_FROM_DP * fontScale) it.removePrefix("$LATE · ") else it }
 
     /** Lines of the list a widget [heightDp] tall has under its buttons; 0 = buttons only. */
     fun lines(heightDp: Int, fontScale: Float): Int {
