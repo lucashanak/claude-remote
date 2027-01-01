@@ -2,6 +2,8 @@ package com.clauderemote.ui
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.semantics.SemanticsProperties
+import com.clauderemote.connection.PinnedHostKey
 import com.clauderemote.connection.SshSessionHelper
 import com.clauderemote.model.ClaudeMode
 import com.clauderemote.model.ClaudeModel
@@ -16,6 +18,14 @@ import com.clauderemote.session.service.ExecKind
 import com.clauderemote.session.service.ExecResult
 import com.clauderemote.session.service.Pace
 import com.clauderemote.session.service.RemoteExec
+import com.clauderemote.session.service.crp.FakeAttemptStore
+import com.clauderemote.session.service.crp.layer.CrpNet
+import com.clauderemote.session.service.crp.layer.CrpProcessState
+import com.clauderemote.session.service.crp.pair.ComparedWith
+import com.clauderemote.session.service.crp.pair.DeviceKeyState
+import com.clauderemote.session.service.crp.pair.MemoryKeys
+import com.clauderemote.session.service.crp.pair.PairTexts
+import com.clauderemote.session.service.crp.pair.PairingRecord
 import com.clauderemote.storage.AccountColorStorage
 import com.clauderemote.storage.AppSettings
 import com.clauderemote.storage.FakeKeyValueStore
@@ -66,8 +76,9 @@ class WholeAppTest {
         safeDeleteTree(root)
     }
 
-    private fun app(w: Int, h: Int, view: CRTerminalView, act: suspend SceneRig.() -> Unit) {
+    private fun app(w: Int, h: Int, view: CRTerminalView, before: (SessionOrchestrator) -> Unit = {}, act: suspend SceneRig.() -> Unit) {
         val o = SessionOrchestrator(servers, tabs, SessionStorage(FakeKeyValueStore())).also { orchestrator = it }
+        before(o)
         o.connectionRegistry.remoteExec = object : RemoteExec {
             override suspend fun run(serverId: String, cmd: String, stdin: ByteArray?, totalMs: Long, kind: ExecKind, paceStdin: Pace) = ExecResult("", 0)
         }
@@ -92,7 +103,7 @@ class WholeAppTest {
 
     /** A press where the control is: whatever lies over it takes it. */
     private suspend fun SceneRig.tap(label: String) {
-        val at = find(label).first().boundsInRoot.center
+        val at = (find(label).firstOrNull { n -> n.config.getOrElseNullable(SemanticsProperties.ContentDescription) { null }.orEmpty().any { it == label } } ?: find(label).first()).boundsInRoot.center
         pointer(PointerEventType.Move, at); pointer(PointerEventType.Press, at); frames(1); pointer(PointerEventType.Release, at)
         frames(20)
     }
@@ -127,7 +138,51 @@ class WholeAppTest {
         DesktopWindowing.inWindowSurfaces = true
     }
 
+    /** From both ways in to the screen, and what a save and a delete of the server do to its pairing. */
+    @Test fun directConnectionsAreReachedAndADeletedServerIsForgotten() {
+        val keys = MemoryKeys().also { it.create() }
+        CrpProcessState.resetForTest()
+        servers.hostKeys.accept(server.id, server.name, "127.0.0.1:1", PinnedHostKey("ssh-ed25519", "AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"))
+        val ssh = servers.hostKeys.saved(server.id)!!.fingerprint
+        val net = CrpNet(servers.prefs, "install-1", keys) { servers.hostKeys.saved(it)?.fingerprint }
+        fun paired() = net.records.paired(server.id, keys.state) != null
+        net.records.save(PairingRecord(server.id, ssh, "c5".repeat(32), "10.0.0.5:8443", net.records.dev(server.id), (keys.state as DeviceKeyState.Ready).pin, true, ComparedWith.CONSOLE, 1), net.records.changes(server.id))
+        assertTrue(paired())
+        fun changes() = CrpProcessState.path(server.id, true).changes.value
+        app(700, 3000, CRTerminalView.Transcript, before = { it.attachCrp(FakeAttemptStore(), "install-1", { 0L }, "1", net) }) {
+            suspend fun until(what: String, cond: () -> Boolean) { repeat(1000) { if (cond()) return; frames(1) }; error("never: $what") }
+            click("Edit"); click("Direct connection")
+            awaitShown("ssh-ed25519 $ssh"); drawn("direct connection", "Direct connection · box", "1. CHECK THE SERVER", "4. PAIRED DEVICES")
+            click("Back")
+            drawn("back", "New session")
+            click("Settings"); click("Direct connection")
+            awaitShown("ssh-ed25519 $ssh")
+            tap("Back"); until("the settings again") { !shows("1. CHECK THE SERVER") && shows("Settings") }
+            tap("Back"); awaitShown("Edit")
+            click("Edit")
+            val before = changes()
+            click("Save")
+            until("the connection is told of the saved server") { changes() > before }
+            assertTrue(paired())
+            click("Delete"); awaitShown(PairTexts.DELETE_NOTE)
+            click("Delete", -1)
+            until("the pairing is forgotten") { !paired() }
+        }
+    }
+
     @Test fun everyScreenIsDrawnUnderTheVoiceButtonInANarrowWindow() = walk(500, 1100)
 
     @Test fun everyScreenIsDrawnUnderTheVoiceButtonInAWideWindow() = walk(1400, 900)
+
+    /** Nothing of direct connections is seen until they are enabled for a server. */
+    @Test fun withoutTheFlagAndAPairingNothingLeadsToDirectConnections() {
+        CrpProcessState.resetForTest()
+        val net = CrpNet(servers.prefs, "install-1", MemoryKeys()) { servers.hostKeys.saved(it)?.fingerprint }
+        app(700, 3000, CRTerminalView.Transcript, before = { it.attachCrp(FakeAttemptStore(), "install-1", { 0L }, "1", net) }) {
+            click("Settings"); awaitShown("Check status"); assertFalse(shows("Direct connection"))
+            tap("Back"); awaitShown("Edit"); click("Edit"); awaitShown("Save"); assertFalse(shows("Direct connection"))
+            CommFlags.set(CommFlags.raw().copy(crdServers = setOf(server.id))); CommFlags.applyServerOn(server.id, setOf(CommFlags.CRD_NET))
+            awaitShown("Direct connection")
+        }
+    }
 }

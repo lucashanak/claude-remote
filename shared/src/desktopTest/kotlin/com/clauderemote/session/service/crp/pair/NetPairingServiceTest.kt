@@ -372,8 +372,8 @@ class NetPairingServiceTest {
         assertEquals(listOf("install-1 off"), path.names.toList())
         assertEquals(listOf("recheck"), path.take())
         assertEquals(NetSaved.DONE, s.setOn(server, true))
-        assertEquals(listOf("install-1 off", "install-1 on"), path.names.toList(), "the word first, then the switch")
-        assertEquals(listOf("decided", "recheck"), path.take())
+        assertEquals(listOf("install-1 off", "install-1 on", "install-1 on"), path.names.toList(), "the word first, then the switch")
+        assertEquals(listOf("decided", "recheck", "reconnect"), path.take(), "and it is tried at once")
     }
 
     @Test
@@ -394,7 +394,7 @@ class NetPairingServiceTest {
         path.take()
         memory.failWrites = true // on already: only the word is new
         assertEquals(NetSaved.DONE, s.setOn(server, true))
-        assertEquals(listOf("decided", "recheck"), path.take())
+        assertEquals(listOf("decided", "recheck", "reconnect"), path.take())
     }
 
     /** The word is on its way to the disk when the user changes their mind. */
@@ -409,6 +409,22 @@ class NetPairingServiceTest {
             assertEquals(NetSaved.OVERTAKEN, s.setOn(server, true), "$wasOn $forgets")
             assertEquals(if (forgets) null else false, s.state(server).record?.on, "$wasOn $forgets")
             assertEquals(listOf("decided", "recheck"), path.take(), "only the later one tells")
+        }
+    }
+
+    /** The pairing stops counting while it is switched on, and no user did that: nobody "switched it off meanwhile". */
+    @Test
+    fun aPairingThatLapsesWhileItIsSwitchedOnIsNotCalledOvertaken() = runTest {
+        val s = service()
+        for ((ssh, want) in listOf("SHA256:two" to NetSaved.NOT_PAIRED, null to NetSaved.UNCHECKED)) {
+            s.paired()
+            s.setOn(server, false)
+            path.take()
+            onDecided = { onDecided = {}; savedSsh = ssh }
+            assertEquals(want, s.setOn(server, true))
+            assertEquals(listOf("decided", "recheck"), path.take())
+            savedSsh = "SHA256:one"
+            assertFalse(s.state(server).record!!.on)
         }
     }
 
@@ -517,14 +533,14 @@ class NetPairingServiceTest {
         assertEquals(listOf("decided", "recheck", "reconnect"), path.take(), "a new pairing is not the refused one")
         path.refusesDecision = false
         assertTrue(s.userDecided(server))
-        assertEquals(listOf("decided"), path.take())
+        assertEquals(listOf("decided", "reconnect"), path.take())
     }
 
     /** The screen is closed in the very moment of the writing, and even before it. */
     @Test
     fun aChangeAndItsWordAreNotCutOff() = runTest {
         val s = service()
-        for (change in listOf<suspend () -> Unit>({ s.setOn(server, false) }, { s.setOn(server, true) }, { s.forget(server) })) {
+        for ((last, change) in listOf<Pair<String, suspend () -> Unit>>(Pair("recheck") { s.setOn(server, false) }, Pair("reconnect") { s.setOn(server, true) }, Pair("recheck") { s.forget(server) })) {
             s.paired()
             path.take()
             launch {
@@ -533,11 +549,15 @@ class NetPairingServiceTest {
                 change()
             }.join()
             written = {}
-            assertEquals("recheck", path.take().lastOrNull())
+            assertEquals(last, path.take().lastOrNull())
         }
         path.take()
         launch { coroutineContext.job.cancel(); try { s.userDecided(server) } catch (_: CancellationException) {} }.join()
-        assertEquals(listOf("decided"), path.take())
+        assertEquals(listOf("decided", "reconnect"), path.take(), "and it is tried at once")
+        path.refusesDecision = true
+        assertFalse(s.userDecided(server))
+        assertEquals(listOf("decided"), path.take(), "not saved: nothing is tried")
+        path.refusesDecision = false
         s.paired()
         launch { coroutineContext.job.cancel(); try { s.forget(server) } catch (_: CancellationException) {} }.join()
         assertEquals(NetPaired.NO, s.state(server).paired)
@@ -594,6 +614,48 @@ class NetPairingServiceTest {
         onRecheck = {}
         assertEquals(listOf("denied"), path.take())
         s.state(server).let { assertEquals(NetPaired.YES to PairingCheck.OTHER_KEY, it.paired to it.check); assertTrue(it.record!!.on) }
+    }
+
+    /** The command is given up before its answer is here; the server may have done it all the same. */
+    @Test
+    fun aCancelledCommandLeavesNoOldWordBehind() = runTest {
+        val s = service()
+        for (reset in listOf(false, true)) {
+            net.isSetUp = true; net.switch = "-"
+            s.paired()
+            val own = net.devices.single()
+            assertEquals(PairingCheck.HOLDS, s.devices(server)!!.check)
+            net.after = { givenUp() }
+            launch { if (reset) s.reset(server) else s.revoke(server, own) }.join()
+            net.after = {}
+            assertNull(s.state(server).check, "reset=$reset")
+        }
+        // of another device's line nothing is known to change here
+        net.isSetUp = true; net.switch = "-"
+        s.paired(); s.devices(server)
+        net.after = { givenUp() }
+        launch { s.revoke(server, oldPhone) }.join()
+        net.after = {}
+        assertEquals(PairingCheck.HOLDS, s.state(server).check)
+    }
+
+    private suspend fun givenUp() { currentCoroutineContext().run { job.cancel(); ensureActive() } }
+
+    /** One server saved twice in the app: the same key of this device, two pairings. What ends one of them the other learns from its next list. */
+    @Test
+    fun theSameServerSavedTwiceIsOneDeviceThere() = runTest {
+        val s = service()
+        suspend fun pair(id: String) = assertIs<PairEnd.Paired>(s.pair(id, "Phone", ask)).record
+        assertEquals(pair(server).ownPin, pair("twin").ownPin)
+        val own = net.devices.single()
+        assertEquals(PairingCheck.HOLDS, s.devices("twin")!!.check)
+        s.revoke(server, own)
+        assertEquals(PairingCheck.NOT_LISTED, s.state(server).check)
+        assertEquals(PairingCheck.HOLDS, s.state("twin").check, "not yet")
+        assertEquals(PairingCheck.NOT_LISTED, s.devices("twin")!!.check)
+        assertNotNull(s.state("twin").record)
+        s.forget(server)
+        assertEquals(NetPaired.YES, s.state("twin").paired, "forgetting one leaves the other")
     }
 
     /** Another window pairs again while the command is on its way: which of them the server did last, only a list tells. */
@@ -756,10 +818,10 @@ class NetPairingServiceTest {
         assertEquals(NetPairingState(NetPaired.NO, null, "SHA256:one", false, null), s.state(server))
         assertEquals(0, keys.made, "looking makes no key")
         val record = s.paired()
-        assertEquals(NetPairingState(NetPaired.YES, record, "SHA256:one", false, null), s.state(server))
+        assertEquals(NetPairingState(NetPaired.YES, record, "SHA256:one", false, null, ownPin()), s.state(server))
         val key = keys.state
         savedSsh = null
-        assertEquals(NetPairingState(NetPaired.UNCHECKED, null, null, false, null), s.state(server))
+        assertEquals(NetPairingState(NetPaired.UNCHECKED, null, null, false, null, ownPin()), s.state(server))
         savedSsh = "SHA256:two"
         assertEquals(NetPaired.LAPSED to false, now())
         savedSsh = "SHA256:one"

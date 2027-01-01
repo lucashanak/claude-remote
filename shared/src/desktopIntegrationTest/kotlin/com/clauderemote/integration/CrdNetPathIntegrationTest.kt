@@ -213,6 +213,25 @@ class CrdNetPathIntegrationTest {
         assertSame(direct, w.conn!!.link(), "again it costs nothing")
     }
 
+    /** A slow server: nobody listens at the address when the user's word is given, and for 4 s after it. Nothing more is said. */
+    @Test fun aPortThatOpensLateIsFoundWithoutAnotherWord() {
+        val w = World()
+        val link = w.conn!!.link()!!
+        assertEquals(CrpPath.SSH, w.way)
+        val at = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+        val record = assertNotNull(w.crpNet.records.paired(w.s, w.crpNet.keys.read()))
+        assertTrue(w.crpNet.records.save(record.copy(addr = "127.0.0.1:$at"), w.crpNet.records.changes(w.s)))
+        runBlocking { w.layer.paths.userDecided(w.s); w.layer.paths.reconnect(w.s) }
+        val end = System.nanoTime() + 4_000_000_000
+        while (System.nanoTime() < end) { assertSame(link, w.conn!!.link(), "SSH runs all the time"); assertEquals(CrpPath.SSH, w.way); Thread.sleep(50) }
+        fun nobody() = w.r.logs.count { "direct failed cause=unreachable" in it }
+        assertTrue(nobody() in 1..2, "${nobody()} tries")
+        PathCrdIntegrationTest.Cuttable(w.net.port, at).also { ways += it }
+        waitUntil(10_000, "directly (${w.layer.paths.state(w.s).value})") { w.way == CrpPath.DIRECT }
+        assertTrue(nobody() <= 2)
+        w.live()
+    }
+
     /** Neither way is left: the tab heals, a key and a message are refused aloud and never come later. */
     @Test fun withoutAnyWayTheInputIsRefusedAloud() {
         val w = World()

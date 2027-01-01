@@ -87,6 +87,9 @@ internal class PairingStore(
     /** There is or was a pairing with [serverId]: only then does anything beside [dev] matter. Looks at nothing but the store. */
     fun known(serverId: String): Boolean = store.getString(key(serverId), "").isNotEmpty()
 
+    /** A pairing with [serverId] is saved, whether or not it counts; not any more once it was forgotten. */
+    fun saved(serverId: String): Boolean = synchronized(LOCK) { entry(serverId)?.paired != null }
+
     /** There was a pairing, but it does not count any more (see [paired]): "pair again", never "paired". */
     fun lapsed(serverId: String, key: DeviceKeyState): Boolean = synchronized(LOCK) {
         entry(serverId)?.paired != null && paired(serverId, key) == null && !unchecked(serverId, key)

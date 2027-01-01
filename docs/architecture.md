@@ -30,7 +30,7 @@ Claude Remote is built with Kotlin Multiplatform (KMM) and Compose Multiplatform
 
 ## Navigation
 
-The app uses a state machine with 5 screens defined in `shared/src/commonMain/.../ui/App.kt`:
+The app uses a state machine; its main screens, defined in `shared/src/commonMain/.../ui/App.kt`:
 
 | Screen | Purpose |
 |--------|---------|
@@ -39,6 +39,7 @@ The app uses a state machine with 5 screens defined in `shared/src/commonMain/..
 | `TERMINAL` | xterm.js terminal with session dropdown and controls |
 | `SETTINGS` | Terminal, Claude defaults, connection, security preferences |
 | `LOG_VIEWER` | Debug log viewer (FileLogger output) |
+| `DIRECT_CONNECTION` | Pairing with a server's crd, its network entry and the paired devices (`docs/connection.md`, "The screen “Direct connection”") |
 
 **Flow:** `LAUNCHER → CONNECT → TERMINAL` (main path), `LAUNCHER → SETTINGS`, `SETTINGS → LOG_VIEWER`
 

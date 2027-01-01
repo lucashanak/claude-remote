@@ -66,7 +66,7 @@ import kotlinx.coroutines.withContext
 
 enum class Screen {
     LAUNCHER, CONNECT, TERMINAL, SETTINGS, LOG_VIEWER, USAGE_DASHBOARD, HISTORY, ACCOUNTS,
-    ACCOUNT_USAGE, VELIN, VOICE_TASKS,
+    ACCOUNT_USAGE, VELIN, VOICE_TASKS, DIRECT_CONNECTION,
 }
 
 @Composable
@@ -157,6 +157,8 @@ fun App(
     // Which server's accounts the accounts screen is showing; set when opened
     // from that server's settings, which is the only way in.
     var accountsServerId by remember { mutableStateOf<String?>(null) }
+    // Likewise for the screen of direct connections.
+    var directServerId by remember { mutableStateOf<String?>(null) }
     var selectedServer by remember { mutableStateOf<SshServer?>(null) }
     var showServerDialog by remember { mutableStateOf(false) }
     var editingServer by remember { mutableStateOf<SshServer?>(null) }
@@ -2097,7 +2099,7 @@ fun App(
                         // F5d: which accounts Jarvis may run on (written to his server's jarvis/accounts)
                         jarvisAccounts = { JarvisAccountsCard(sessionOrchestrator, tabs) },
                         // crd per server: install / update / roll back with status, and the "Use crd" switch
-                        crdServers = { CrdServersBlock(serverList.map { it.id to it.name }, crdInstall, appSettings, sessionOrchestrator.connectionRegistry.crp) },
+                        crdServers = { CrdServersBlock(serverList.map { it.id to it.name }, crdInstall, appSettings, sessionOrchestrator.connectionRegistry.crp, { id, on -> directOffered(sessionOrchestrator.netPairing, id, on) }) { directServerId = it; currentScreen = Screen.DIRECT_CONNECTION } },
                     )
                 }
 
@@ -2121,6 +2123,17 @@ fun App(
                         onBack = { goBack() },
                         onOpenUrl = onOpenUrl,
                     )
+                }
+
+                Screen.DIRECT_CONNECTION -> {
+                    val srv = serverList.firstOrNull { it.id == directServerId }
+                    if (srv == null) LaunchedEffect(Unit) { goBack() }
+                    else androidx.compose.runtime.key(srv.id) {
+                        NetDevicesScreen(
+                            srv, sessionOrchestrator.netPairing, sessionOrchestrator.netCommands, onBack = { goBack() },
+                            keyType = { serverStorage.hostKeys.saved(srv.id)?.type },
+                        )
+                    }
                 }
 
                 Screen.USAGE_DASHBOARD -> {
@@ -2305,11 +2318,22 @@ fun App(
                         currentScreen = Screen.ACCOUNTS
                     }
                 },
+                onDirectConnection = editingServer?.takeIf { srv ->
+                    val flags by remember(srv.id) { com.clauderemote.session.service.CommFlags.effectiveFlow(srv.id) }.collectAsState()
+                    directOffered(sessionOrchestrator.netPairing, srv.id, flags.crdNet)
+                }?.let { srv ->
+                    {
+                        showServerDialog = false
+                        directServerId = srv.id
+                        currentScreen = Screen.DIRECT_CONNECTION
+                    }
+                },
                 onDismiss = { showServerDialog = false },
                 onHostKeyDecided = { sessionOrchestrator.reconnectAfterHostKey(it) },
                 onSave = { server ->
                     if (editingServer != null) {
                         serverStorage.updateServer(server.withLiveFieldsOf(serverStorage.getServer(server.id)))
+                        sessionOrchestrator.recheckPairing(server.id)
                     } else {
                         serverStorage.addServer(server)
                     }
@@ -2403,11 +2427,12 @@ fun App(
         // Delete-server confirmation — shared by the card's bin, the edit dialog's
         // "Delete server" button and the long-press context menu's "Delete".
         serverDeleteConfirm?.let { srv ->
+            val paired by produceState(false, srv.id) { value = stillPaired(sessionOrchestrator.netPairing, srv.id) }
             AlertDialog(
                 onDismissRequest = { serverDeleteConfirm = null },
                 containerColor = CRTheme.colors.surface,
                 title = { Text("Delete Server", color = CRTheme.colors.text) },
-                text = { Text("Permanently delete \"${srv.name}\"? Saved connection details (host, key, Tailscale config) will be lost. This does not affect any tmux sessions already running on the server.", color = CRTheme.colors.textDim) },
+                text = { Text("Permanently delete \"${srv.name}\"? Saved connection details (host, key, Tailscale config) will be lost. This does not affect any tmux sessions already running on the server." + if (paired) "\n\n" + com.clauderemote.session.service.crp.pair.PairTexts.DELETE_NOTE else "", color = CRTheme.colors.textDim) },
                 confirmButton = {
                     TextButton(onClick = {
                         serverDeleteConfirm = null
@@ -2416,6 +2441,7 @@ fun App(
                         refreshServers()
                         sessionOrchestrator.pruneServerHealth(srv.id)
                         sessionOrchestrator.favorites.forgetServer(srv.id)
+                        sessionOrchestrator.forgetPairing(srv.id)
                     }) { Text("Delete", color = CRTheme.colors.disconnected) }
                 },
                 dismissButton = {

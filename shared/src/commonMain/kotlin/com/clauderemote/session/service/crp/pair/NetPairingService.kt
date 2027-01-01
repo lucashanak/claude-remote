@@ -4,9 +4,11 @@ import com.clauderemote.session.service.crp.path.NetPathControl
 import com.clauderemote.session.service.crp.path.NetPathState
 import com.clauderemote.session.service.crp.path.pairing
 import com.clauderemote.util.FileLogger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -33,9 +35,15 @@ internal enum class NetPaired {
 /**
  * [ssh] = the fingerprint of the saved SSH key, the one the user compares; null = connect over SSH first. [running] = a pairing is under
  * way. [check] = what the server last said about [record] since the start of the app, null = nothing: with [PairingCheck.OTHER_KEY] and
- * [PairingCheck.NOT_LISTED] the pairing is saved here, but does not work any more.
+ * [PairingCheck.NOT_LISTED] the pairing is saved here, but does not work any more. [ownPin] = the key of this device, by which its line
+ * of the server's list is known also without a pairing; null = it has none that can be read.
  */
-internal data class NetPairingState(val paired: NetPaired, val record: PairingRecord?, val ssh: String?, val running: Boolean, val check: PairingCheck?)
+internal data class NetPairingState(
+    val paired: NetPaired, val record: PairingRecord?, val ssh: String?, val running: Boolean, val check: PairingCheck?, val ownPin: String? = null,
+)
+
+/** Saved here, but the server has said that it does not count any more. */
+internal val NetPairingState.void: Boolean get() = paired == NetPaired.YES && (check == PairingCheck.OTHER_KEY || check == PairingCheck.NOT_LISTED)
 
 /** The server's [list] and what it [says][check] about this device's pairing; already acted upon. */
 internal data class NetList(val list: NetAnswer, val check: PairingCheck)
@@ -100,7 +108,7 @@ internal class NetPairingService(
             records.lapsed(serverId, key) -> NetPaired.LAPSED
             else -> NetPaired.NO
         }
-        NetPairingState(paired, record, sshNow(serverId), serverId in PAIRING, record?.let(::said))
+        NetPairingState(paired, record, sshNow(serverId), serverId in PAIRING, record?.let(::said), (key as? DeviceKeyState.Ready)?.pin)
     }
 
     fun path(serverId: String): StateFlow<NetPathState> = path.state(serverId)
@@ -112,9 +120,10 @@ internal class NetPairingService(
 
     /**
      * Pairs this device, see [Pairing]. A comparison made since the start of the app is not asked for again. Cancelling it ends the
-     * pairing, but what was saved by then is told to [path] all the same.
+     * pairing, but what was saved by then is told to [path] all the same. [saved] is called as soon as the pairing is saved: from then on
+     * there is nothing left to cancel.
      */
-    suspend fun pair(serverId: String, name: String, ask: PairQuestions): PairEnd = withContext(io) {
+    suspend fun pair(serverId: String, name: String, ask: PairQuestions, saved: () -> Unit = {}): PairEnd = withContext(io) {
         if (!PAIRING.add(serverId)) return@withContext PairEnd.AlreadyRunning
         try {
             changing(serverId) {
@@ -123,7 +132,10 @@ internal class NetPairingService(
                 try {
                     onePairing.run(serverId, name).also { log("CRP $serverId net pairing ended: ${spoken(it)}") }
                 } finally {
-                    if (onePairing.saved) withContext(NonCancellable) { tell(serverId, changes) }
+                    if (onePairing.saved) {
+                        saved()
+                        withContext(NonCancellable) { tell(serverId, changes) }
+                    }
                 }
             }
         } finally {
@@ -135,8 +147,14 @@ internal class NetPairingService(
     private suspend fun tell(serverId: String, changes: Int) {
         if (records.changes(serverId) == changes) decided(serverId) // a refusal is of the old pairing, so one that stays does not matter
         path.recheck(serverId)
+        // crd opens its port for the first device, and lets any new one in, only once it has looked at its list again; a probe before
+        // that finds nobody, and the direct path would rest for minutes right after the pairing
+        delay(ENTRY_NOTICES_MS)
         path.reconnect(serverId)
     }
+
+    /** A pairing with [serverId] is saved here, whether or not it still counts. Looks at nothing but the store, so it asks no keystore. */
+    fun saved(serverId: String): Boolean = records.saved(serverId)
 
     /** Asks for the comparison only when the user has not made it yet. */
     private inner class Once(private val serverId: String, private val ask: PairQuestions) : PairQuestions by ask {
@@ -148,7 +166,7 @@ internal class NetPairingService(
      * Whether this device uses its pairing. Switching off needs neither the key nor a pairing that counts, and wins over a pairing that
      * is running; the connection comes back over SSH.
      */
-    suspend fun setOn(serverId: String, on: Boolean): NetSaved = saved(serverId) {
+    suspend fun setOn(serverId: String, on: Boolean): NetSaved = saved(serverId, now = on) {
         val changes = records.changes(serverId) // first of all: what the user does from here on is the later word
         val key = if (on) keys.read() else DeviceKeyState.Missing
         val end = when {
@@ -156,7 +174,10 @@ internal class NetPairingService(
             // before the switch: what is reported as not saved must not be on
             on && !decided(serverId) -> NetSaved.NOT_SAVED
             records.setOn(serverId, key, on, changes) -> NetSaved.DONE
-            else -> if (on) NetSaved.OVERTAKEN else NetSaved.NOT_PAIRED
+            !on -> NetSaved.NOT_PAIRED
+            records.changes(serverId) != changes -> NetSaved.OVERTAKEN
+            // nobody switched it off: the pairing stopped counting meanwhile, e.g. another SSH key was saved
+            else -> if (records.unchecked(serverId, key)) NetSaved.UNCHECKED else NetSaved.NOT_PAIRED
         }
         log("CRP $serverId net switched ${if (on) "on" else "off"}: $end")
         end
@@ -173,11 +194,14 @@ internal class NetPairingService(
         NetSaved.DONE
     } == NetSaved.DONE
 
-    /** The user wants the direct path back after a mismatch. False = not saved, nothing has changed. */
-    suspend fun userDecided(serverId: String): Boolean = withContext(NonCancellable + io) { decided(serverId) }
+    /** The user wants the direct path back after a mismatch, and now. False = not saved, nothing has changed. */
+    suspend fun userDecided(serverId: String): Boolean = withContext(NonCancellable + io) { decided(serverId).also { if (it) path.reconnect(serverId) } }
 
-    /** The change and the word about it belong together: a screen that is closed meanwhile cuts neither off. */
-    private suspend fun saved(serverId: String, change: suspend () -> NetSaved): NetSaved = withContext(NonCancellable + io) {
+    /**
+     * The change and the word about it belong together: a screen that is closed meanwhile cuts neither off. [now] = the direct path is tried
+     * at once, not only with the next connection.
+     */
+    private suspend fun saved(serverId: String, now: Boolean = false, change: suspend () -> NetSaved): NetSaved = withContext(NonCancellable + io) {
         val end = try {
             change()
         } catch (_: java.io.IOException) {
@@ -185,6 +209,7 @@ internal class NetPairingService(
             NetSaved.NOT_SAVED
         }
         if (end != NetSaved.OVERTAKEN) path.recheck(serverId) // else whoever came later tells
+        if (now && end == NetSaved.DONE) path.reconnect(serverId)
         end
     }
 
@@ -253,10 +278,17 @@ internal class NetPairingService(
         serverId: String, voids: PairingCheck? = null, line: NetDevice? = null, send: suspend (NetAdmin) -> NetOutcome,
     ): NetOutcome? = withContext(io) {
         val admin = admin(serverId) ?: return@withContext null
-        // a command that voids nothing asks for no key: it must work also while the keystore hangs
+        // a command that voids nothing asks for no key here, so it works while the keystore hangs - once the user has compared the SSH key
+        // since the start of the app; before that [admin] takes the comparison from the record, and for that one it reads the key
         val was = if (voids != null) records.paired(serverId, keys.read())?.takeIf { line == null || it.isOwn(line) } else null
         changing(serverId) {
-            send(admin).also {
+            val end = try {
+                send(admin)
+            } catch (e: CancellationException) {
+                if (was != null) SAID -= serverId // it may have taken effect: what was said before it does not count
+                throw e
+            }
+            end.also {
                 val check = when (it.answer.action) {
                     NetAction.DONE -> voids
                     NetAction.UNKNOWN -> it.now?.let { list -> was?.checked(list) }
@@ -308,6 +340,9 @@ internal class NetPairingService(
     private data class Turn(val begun: Int, val running: Int)
 
     private companion object {
+        /** crd looks at its files twice a second (`netin`, `tick`). */
+        const val ENTRY_NOTICES_MS = 1_500L
+
         // of the process, as the store is
         val PAIRING: MutableSet<String> = ConcurrentHashMap.newKeySet()
         val TURNS = HashMap<String, Turn>()
