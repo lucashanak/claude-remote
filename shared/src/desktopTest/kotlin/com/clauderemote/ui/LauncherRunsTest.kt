@@ -274,7 +274,7 @@ class LauncherRunsTest {
     /** VELI-22 */
     @Test fun backOnTheLauncherClearsTheSearchThenHidesTheApp() {
         val steps = app.substringAfter("PlatformBackHandler(enabled = true) {").substringBefore("\n    }\n").lines().map { it.trim() }.filter { "->" in it }
-        assertEquals(listOf("currentScreen != Screen.LAUNCHER -> goBack()", "launcherSearch.active -> launcherSearch.clear()", "else -> hideApp?.invoke()"), steps)
+        assertEquals(listOf("wikiPanelShown -> panelBack()", "currentScreen != Screen.LAUNCHER -> goBack()", "launcherSearch.active -> launcherSearch.clear()", "else -> hideApp?.invoke()"), steps)
         assertFalse("Exit app" in app)
         val android = File("../androidApp/src/main")
         val main = File(android, "kotlin/com/clauderemote/MainActivity.kt").readText()
