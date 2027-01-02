@@ -1,5 +1,18 @@
 package com.clauderemote.ui
 
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.material3.TextButton
+import com.clauderemote.voice.assistant.WikiFile
+import com.clauderemote.voice.assistant.WikiSending
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -74,11 +87,16 @@ import kotlinx.coroutines.launch
 internal fun WikiScreen(
     reader: WikiReader, wikiUrl: String?, onBack: () -> Unit, openOutside: (String) -> Unit,
     clock: () -> Long = System::currentTimeMillis,
+    sessions: WikiSessions? = null,
+    /** Set in the panel beside a session. */
+    onClose: (() -> Unit)? = null,
+    onSearchFocus: (Boolean) -> Unit = {},
+    onHolds: (Boolean) -> Unit = {},
 ) {
     val ui by reader.state.collectAsState()
     val entry = ui.current
-    if (entry == null) WikiSearch(reader, ui, wikiUrl, onBack, clock)
-    else WikiDocumentPane(reader, entry, wikiUrl, onBack, openOutside, Modifier.fillMaxSize(), clock)
+    if (entry == null) WikiSearch(reader, ui, wikiUrl, onBack, clock, onClose, onSearchFocus)
+    else WikiDocumentPane(reader, entry, wikiUrl, onBack, openOutside, Modifier.fillMaxSize(), clock, sessions, ui.send, onClose, onHolds)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -89,7 +107,11 @@ private fun wikiBarColors() = CRTheme.colors.let { c ->
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun WikiSearch(reader: WikiReader, ui: WikiUi, wikiUrl: String?, onBack: () -> Unit, clock: () -> Long) {
+private fun WikiSearch(
+    reader: WikiReader, ui: WikiUi, wikiUrl: String?, onBack: () -> Unit, clock: () -> Long,
+    onClose: (() -> Unit)?, onSearchFocus: (Boolean) -> Unit,
+) {
+    DisposableEffect(Unit) { onDispose { onSearchFocus(false) } }
     val c = CRTheme.colors
     // back from a document the typed question keeps what it found, also by meaning; the list of the changed ones is read again
     LaunchedEffect(reader) { if (ui.query.isBlank() || ui.found == null) reader.refresh() }
@@ -99,7 +121,8 @@ private fun WikiSearch(reader: WikiReader, ui: WikiUi, wikiUrl: String?, onBack:
             TopAppBar(
                 colors = wikiBarColors(),
                 title = { Text("Wiki", style = CRType.cardTitle) },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Zpět") } },
+                navigationIcon = { if (onClose == null) IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Zpět") } },
+                actions = { if (onClose != null) IconButton(onClick = onClose) { Icon(Icons.Default.Close, "Zavřít panel wiki", tint = c.textDim) } },
             )
         },
     ) { inner ->
@@ -115,7 +138,7 @@ private fun WikiSearch(reader: WikiReader, ui: WikiUi, wikiUrl: String?, onBack:
                         IconButton(onClick = { field = TextFieldValue(""); reader.type("") }) { Icon(Icons.Default.Close, "Smazat hledání", tint = c.textDim) }
                     }),
                     textStyle = CRType.cardTitle, colors = voiceFieldColors(),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).semantics { contentDescription = "Hledání" },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).onFocusChanged { onSearchFocus(it.isFocused) }.semantics { contentDescription = "Hledání" },
                 )
                 if (ui.searching) LinearProgressIndicator(Modifier.fillMaxWidth(), color = c.accent, trackColor = c.surface2)
                 ui.problem?.let { WikiNotice(it, "Zkusit znovu", reader::refresh) }
@@ -202,6 +225,7 @@ private fun WikiNotice(text: String, action: String? = null, onAction: () -> Uni
 internal fun WikiDocumentPane(
     reader: WikiReader, entry: WikiEntry, wikiUrl: String?, onBack: () -> Unit, openOutside: (String) -> Unit,
     modifier: Modifier = Modifier, clock: () -> Long = System::currentTimeMillis,
+    sessions: WikiSessions? = null, sending: WikiSending? = null, onClose: (() -> Unit)? = null, onHolds: (Boolean) -> Unit = {},
 ) {
     val c = CRTheme.colors
     val page = entry.page
@@ -213,6 +237,10 @@ internal fun WikiDocumentPane(
     fun itemOf(heading: String) = loaded?.let { headingBlock(it.parts, heading) }?.plus(1)
     var note by remember(entry.key) { mutableStateOf<String?>(null) }
     LaunchedEffect(note) { if (note != null) { delay(NOTE_MS); note = null } }
+    val open = contents || menu
+    LaunchedEffect(open) { onHolds(open) }
+    DisposableEffect(Unit) { onDispose { onHolds(false) } }
+    val mySend = sending?.takeIf { it.docId == loaded?.doc?.id }
     val links = object : UriHandler {
         override fun openUri(uri: String) {
             when (val to = wikiTarget(uri, wikiUrl ?: loaded?.doc?.url)) {
@@ -238,17 +266,21 @@ internal fun WikiDocumentPane(
                     if (loaded != null && loaded.parts.headings.isNotEmpty()) {
                         IconButton(onClick = { contents = !contents }) { Icon(Icons.AutoMirrored.Filled.Toc, "Obsah", tint = c.textDim) }
                     }
-                    if (own != null) Box {
+                    if (loaded != null && (own != null || sessions != null)) Box {
                         IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Další volby", tint = c.textDim) }
                         DropdownMenu(menu, { menu = false }) {
-                            DropdownMenuItem({ Text("Otevřít v prohlížeči") }, { menu = false; openOutside(own) })
+                            if (sessions != null) DropdownMenuItem({ Text("Poslat do session") }, { menu = false; reader.send(loaded.doc.id, sessions.server, sessions.beside) })
+                            if (own != null) DropdownMenuItem({ Text("Otevřít v prohlížeči") }, { menu = false; openOutside(own) })
                         }
                     }
+                    if (onClose != null) IconButton(onClick = onClose) { Icon(Icons.Default.Close, "Zavřít panel wiki", tint = c.textDim) }
                 },
             )
         },
     ) { inner ->
-        Box(Modifier.fillMaxSize().padding(inner), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.fillMaxSize().padding(inner)) {
+        if (mySend != null && sessions != null) WikiSend(reader, mySend, sessions)
+        Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
             when (page) {
                 WikiPage.Loading -> Column(Modifier.fillMaxWidth()) {
                     LinearProgressIndicator(Modifier.fillMaxWidth(), color = c.accent, trackColor = c.surface2)
@@ -297,10 +329,20 @@ internal fun WikiDocumentPane(
             }
             if (contents && loaded != null) {
                 PlatformBackHandler(enabled = true) { contents = false }
+                // Escape closes the sheet first: it takes the focus for that
+                val sheet = remember { FocusRequester() }
+                LaunchedEffect(Unit) { runCatching { sheet.requestFocus() } }
                 Box(Modifier.fillMaxSize().background(c.bg.copy(alpha = 0.6f)).clickable(onClickLabel = "Zavřít obsah") { contents = false })
                 val shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
                 LazyColumn(
                     Modifier.align(Alignment.BottomCenter).widthIn(max = WIKI_WIDTH).fillMaxWidth().heightIn(max = 420.dp)
+                        .focusRequester(sheet).onKeyEvent {
+                            if (it.key != Key.Escape || it.type != KeyEventType.KeyDown) false
+                            else {
+                                contents = false
+                                true
+                            }
+                        }.focusable()
                         .clip(shape).background(c.surface).border(1.dp, c.border, shape),
                     contentPadding = PaddingValues(vertical = 8.dp),
                 ) {
@@ -316,6 +358,51 @@ internal fun WikiDocumentPane(
                     }
                 }
             }
+        }
+        }
+    }
+}
+
+/** Where a document can be sent: the running sessions of the tabs, and the one the reader stands [beside]. */
+internal class WikiSessions(
+    /** The server the wiki is on. */
+    val server: String?,
+    val beside: String?,
+    val list: List<WikiSession>,
+    val put: (sessionId: String, line: String) -> Unit,
+)
+
+internal class WikiSession(val id: String, val label: String, val server: String)
+
+/** What "Poslat do session" is doing, above the document. */
+@Composable
+private fun WikiSend(reader: WikiReader, sending: WikiSending, sessions: WikiSessions) {
+    val c = CRTheme.colors
+    val file = sending.file
+    // a session of another server has no such file
+    val there = sessions.list.filter { it.server == sending.server }
+    val beside = there.firstOrNull { it.id == sending.beside }
+    fun put(id: String, file: WikiFile) {
+        sessions.put(id, wikiLine(file.title, file.path))
+        reader.sendDone()
+    }
+    when {
+        sending.busy -> Column(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }) {
+            LinearProgressIndicator(Modifier.fillMaxWidth(), color = c.accent, trackColor = c.surface2)
+            Text("Ukládám dokument pro session…", style = CRType.bodyDim, color = c.text, modifier = Modifier.padding(12.dp))
+        }
+        file == null -> WikiNotice(sending.problem.orEmpty(), "Zkusit znovu", { reader.sendDone(); reader.send(sending.docId, sending.server, sending.beside) }, "Zrušit", reader::sendDone)
+        beside != null -> LaunchedEffect(sending) { put(beside.id, file) }
+        else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 260.dp).background(c.surface), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
+            item {
+                Text(if (there.isEmpty()) "Na serveru s wiki teď neběží žádná session." else "Do které session?", style = CRType.cardTitle, color = c.text)
+            }
+            items(there, key = { it.id }) { s ->
+                Box(Modifier.fillMaxWidth().clickable { put(s.id, file) }.heightIn(min = VOICE_TOUCH), contentAlignment = Alignment.CenterStart) {
+                    Text(s.label, style = CRType.cardTitle, color = c.accent)
+                }
+            }
+            item { TextButton(reader::sendDone) { Text("Zrušit", color = c.textDim) } }
         }
     }
 }

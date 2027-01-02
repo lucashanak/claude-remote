@@ -214,6 +214,7 @@ class VoiceCommand internal constructor(internal val verb: String, internal val 
         /** The model for meaning has to be loaded first. */
         private const val DEEP_MS = 30_000L
         private const val DOC_MS = 20_000L
+        private const val FILE_MS = 25_000L
         private const val FIND_ROWS = 20
         private const val MAX_QUERY = 300
         private const val MAX_URL = 1_000
@@ -224,6 +225,9 @@ class VoiceCommand internal constructor(internal val verb: String, internal val 
             buildJsonObject { put("v", 1); put("q", query.take(MAX_QUERY)); put("limit", FIND_ROWS); if (deep) put("deep", true) },
             if (deep) DEEP_MS else FIND_MS,
         )
+
+        /** The document written into a file of the server, for a session to read. */
+        fun wikiFile(id: String) = VoiceCommand("wiki-file", buildJsonObject { put("v", 1); put("id", id) }, FILE_MS)
 
         fun wikiDoc(id: String?, url: String?) = VoiceCommand(
             "wiki-doc",
@@ -342,6 +346,11 @@ internal object VoiceParse {
             o.flag("words") == true,
             o.flag("busy") == true,
         )
+    }
+
+    fun wikiFile(o: JsonObject): WikiFile? {
+        val path = o.str("path")?.takeIf { it.startsWith("/") && it.none(Char::isISOControl) } ?: return null
+        return WikiFile(path, o.str("title").orEmpty().take(MAX_TITLE))
     }
 
     fun wikiDoc(o: JsonObject): WikiDoc? {

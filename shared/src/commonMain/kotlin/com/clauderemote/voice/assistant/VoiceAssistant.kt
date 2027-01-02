@@ -161,6 +161,7 @@ class VoiceAssistant(
         object : WikiCalls {
             override suspend fun find(query: String, deep: Boolean) = call(VoiceCommand.wikiFind(query, deep), read = VoiceParse::wikiFound)
             override suspend fun doc(id: String?, url: String?) = call(VoiceCommand.wikiDoc(id, url), read = VoiceParse::wikiDoc)
+            override suspend fun file(id: String) = call(VoiceCommand.wikiFile(id), read = VoiceParse::wikiFile)
         },
         wikiRecent,
     )

@@ -42,6 +42,20 @@ internal class SceneRig private constructor(private val w: Int, private val h: I
     private val surface = Surface.makeRasterN32Premul(w, h)
     private var time = 0L
 
+    /** The window made [width] x [height], no larger than it started. */
+    suspend fun resize(width: Int, height: Int) {
+        scene.size = IntSize(width, height)
+        frames(20)
+    }
+
+    /** What is drawn now, cut to the window, as a PNG into [to]. */
+    fun png(to: java.io.File) {
+        val size = scene.size!!
+        surface.makeImageSnapshot(org.jetbrains.skia.IRect.makeWH(size.width, size.height))!!.use { image ->
+            to.writeBytes(image.encodeToData()!!.bytes)
+        }
+    }
+
     /** [n] frames of [stepMs] each; the short real pause lets reads on other threads come back. */
     suspend fun frames(n: Int = 12, stepMs: Long = 100) = repeat(n) {
         time += stepMs * 1_000_000

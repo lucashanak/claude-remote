@@ -140,6 +140,11 @@ class FakeVoiceLink(private val now: () -> Long = { 1_800_000_000_000 }) : Voice
                     }))
                 }
             }
+            "wiki-file" -> {
+                calls += "wiki-file"
+                val id = q.str("id")!!
+                buildJsonObject { put("v", 1); put("ok", true); put("path", "/srv/wiki-docs/$id.md"); put("title", pages[id]?.title ?: ""); put("url", pages[id]?.url ?: "") }
+            }
             "wiki-doc" -> {
                 calls += "wiki-doc"
                 val wanted = q.str("id") ?: q.str("url")!!

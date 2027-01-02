@@ -50,6 +50,20 @@ sealed interface WikiPage {
 }
 
 /** A document in the way back: its text (in memory only) and where it was read. */
+/** `wiki-file`: where the server has written the document. */
+class WikiFile(val path: String, val title: String)
+
+/** "Poslat do session" under way for the document [docId] of the server [server]; [file] waits for its session. */
+data class WikiSending internal constructor(
+    val docId: String,
+    val server: String?,
+    /** The session the reader stood beside when it was asked; the file goes there, whatever is looked at by then. */
+    val beside: String? = null,
+    val busy: Boolean = true,
+    val problem: String? = null,
+    val file: WikiFile? = null,
+)
+
 data class WikiEntry internal constructor(
     internal val key: Int,
     internal val id: String?, internal val url: String?,
@@ -75,6 +89,7 @@ data class WikiUi internal constructor(
     val problem: String? = null,
     val recent: List<WikiRef> = emptyList(),
     internal val stack: List<WikiEntry> = emptyList(),
+    val send: WikiSending? = null,
     /** The first document was opened from outside the wiki screen: Back from it leaves. */
     internal val fromOutside: Boolean = false,
 ) {
@@ -85,6 +100,7 @@ data class WikiUi internal constructor(
 internal interface WikiCalls {
     suspend fun find(query: String, deep: Boolean): VoiceReply<WikiFound>
     suspend fun doc(id: String?, url: String?): VoiceReply<WikiDoc>
+    suspend fun file(id: String): VoiceReply<WikiFile>
 }
 
 /** The wiki as it is read: the search, the documents on the way back and what was opened lately. Read only. */
@@ -124,6 +140,24 @@ class WikiReader internal constructor(
 
     /** Replaced by tests only. */
     internal var splitter: (String) -> WikiParts = ::splitWikiDocument
+
+    fun send(docId: String, server: String?, beside: String? = null) {
+        val mine = WikiSending(docId, server, beside)
+        if (_state.value.send?.let { it.busy && it.docId == docId } == true) return
+        _state.update { it.copy(send = mine) }
+        scope.launch {
+            val done = when (val reply = calls.file(docId)) {
+                is VoiceReply.Ok -> mine.copy(busy = false, file = reply.value)
+                is VoiceReply.Refused -> mine.copy(busy = false, problem = reply.message)
+                else -> mine.copy(busy = false, problem = why(reply))
+            }
+            // given up in the meantime: nobody's any more
+            _state.update { if (it.send === mine) it.copy(send = done) else it }
+        }
+    }
+
+    /** The file went into a message, or it was given up. */
+    fun sendDone() = _state.update { it.copy(send = null) }
 
     fun retry(entry: WikiEntry) {
         change(entry.key) { it.copy(page = WikiPage.Loading) }

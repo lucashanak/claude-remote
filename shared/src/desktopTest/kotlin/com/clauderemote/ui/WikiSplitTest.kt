@@ -1,5 +1,6 @@
 package com.clauderemote.ui
 
+import com.clauderemote.util.FileLogger
 import org.intellij.markdown.MarkdownElementTypes
 import org.intellij.markdown.ast.ASTNode
 import org.intellij.markdown.parser.MarkdownParser
@@ -241,6 +242,32 @@ class WikiSplitTest {
             val drawn = splitWikiDocument(md).blocks.joinToString("\n")
             assertTrue(drawn.contains("obrázek") || drawn.contains("odkaz"), "$md\n$drawn")
         }
+    }
+
+    @Test fun aRemovedDefinitionLeavesTheTextAfterItText() {
+        for (md in listOf(
+            "viz [r]\n\n[r]: /x\n    pokračování", "[r]: /x\n    pokračování\n\nviz [r]", "viz [r], [s]\n\n[r]: /x\n[s]: /y\n    pokračování",
+        )) {
+            val parts = splitWikiDocument(md)
+            val all = parts.blocks.joinToString("\n\n")
+            assertTrue("pokračování" in all && "pokračování" !in inCodeText(all), "$md\n$all")
+        }
+        // a blank line goes with it, code of its own stays code
+        assertEquals("a [r](/x)\n\nb", splitWikiDocument("a [r]\n\n[r]: /x\n\nb").blocks.joinToString("\n\n"))
+        val code = splitWikiDocument("a [r]\n\n[r]: /x\n\n    kód").blocks.joinToString("\n\n")
+        assertTrue("kód" in inCodeText(code), code)
+    }
+
+    @Test fun aFallbackIsLoggedByItsClassOnly() {
+        val lines = ArrayList<String>()
+        val before = FileLogger.platformLog
+        FileLogger.platformLog = { _, _, message, _ -> lines += message }
+        try {
+            splitWikiSafely("tajný text", { throw IllegalStateException("tajný text") })
+        } finally {
+            FileLogger.platformLog = before
+        }
+        assertTrue(lines.any { "IllegalStateException" in it } && lines.none { "tajný" in it }, "$lines")
     }
 
     @Test fun aSplitterThatThrowsStillGivesTheText() {

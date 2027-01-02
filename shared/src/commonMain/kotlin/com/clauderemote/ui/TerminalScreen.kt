@@ -106,6 +106,8 @@ internal data class SessionItem(
 // TerminalScreen — primary entry point
 // ---------------------------------------------------------------------------
 
+private val SIDEBAR_BESIDE_WIKI = 700.dp
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TerminalScreen(
@@ -287,6 +289,10 @@ fun TerminalScreen(
      * can retry rather than leave keys with nowhere to land.
      */
     onFocusTerminal: (() -> Boolean)? = null,
+    /** Opens or closes the wiki beside the session (full screen on a narrow window); null = no wiki here. */
+    onWiki: (() -> Unit)? = null,
+    /** The wiki stands right of this screen. */
+    besideWiki: Boolean = false,
     /** Desktop: after a switch the focus goes to the view on the screen; null = the message field asks for it. */
     focusMoves: FocusMoves? = null,
     /** Quick access (top-bar Jarvis button, Ctrl+Shift+J / Ctrl+Shift+D caught by the platform first); null hides the button. */
@@ -678,7 +684,8 @@ fun TerminalScreen(
         // reported window width can come back below the old hard 700.dp gate — which
         // is why the Layout 1/2/4 picker never appeared there) always offer it when
         // there is more than one session. Phones stay single-pane unless genuinely wide.
-        val wideMode = (!isMobile || maxWidth > 700.dp) && hasMultiple
+        // beside the wiki the sidebar would leave the session a strip: it goes into the drawer
+        val wideMode = (!isMobile || maxWidth > 700.dp) && hasMultiple && (!besideWiki || maxWidth >= SIDEBAR_BESIDE_WIKI)
         // Captured once: the more-menu picker runs inside a FloatingDialog lambda
         // that no longer has the BoxWithConstraintsScope receiver in scope.
         val allowQuadLayout = !isMobile || maxWidth > 1000.dp
@@ -914,6 +921,10 @@ fun TerminalScreen(
                                         modifier = Modifier.fillMaxWidth(),
                                     ) { Text(if (isPriority) "★ Zrušit prioritu" else "☆ Označit jako prioritní", color = c.text) }
                                 }
+                                if (onWiki != null) TextButton(
+                                    onClick = { moreMenu = false; onWiki() },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) { Text("Wiki", color = c.text) }
                                 // Discoverable without knowing the shortcut that opens it.
                                 TextButton(
                                     onClick = { moreMenu = false; showShortcutHelp = true },

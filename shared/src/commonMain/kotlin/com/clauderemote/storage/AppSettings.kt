@@ -556,6 +556,15 @@ class AppSettings(private val prefs: KeyValueStore) {
         get() = prefs.getString("wiki_recent", "")
         set(value) = prefs.putString("wiki_recent", value)
 
+    /** The wiki beside a session: open, and how wide in dp. */
+    var wikiPanelOpen: Boolean
+        get() = prefs.getBoolean("wiki_panel_open", false)
+        set(value) = prefs.putBoolean("wiki_panel_open", value)
+
+    var wikiPanelWidth: Int
+        get() = prefs.getInt("wiki_panel_width", 400)
+        set(value) = prefs.putInt("wiki_panel_width", value)
+
     /** The way into the voice panel used last: true = writing, the button then opens no microphone. */
     var voiceTextMode: Boolean
         get() = prefs.getBoolean("voice_text_mode", false)

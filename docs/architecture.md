@@ -935,6 +935,12 @@ Questions live in `voice/asks.jsonl` for 90 days, the excerpts only until answer
 address and key are set and the voice is on; it needs no index and no numpy. `state.wiki.read` says the same once there is an index; `state.wiki` stays null
 before that, since to an older app it means that questions work. Errors are `off`, `no-wiki` (no
 address or no key), `no-answer`, `gone`, `bad-request` (and `internal`), the Czech reason is in both `say` and `message`.
+  Beside a session (`ui/WikiPanel.kt`): from `WIKI_SIDE_FROM` dp of window width, on every platform, the reader stands right
+  of the session as a column of its own (`WikiBeside`; never over a raw terminal), under the limit it is the full screen
+  (`wikiMove`). The session's content keeps its place in the composition; a drag resizes it in steps of 120 ms. Keys go back to
+  the session after a click unless the search field or the contents sheet has them. "Poslat do session" asks `wiki-file` and
+  adds the title and the path to the draft of the session beside (chosen at the press) or of one picked among the tabs of
+  the wiki's server; nothing is sent.
 - `wiki-find {q, limit}` (20, at most 50) -> `docs` of `id,title,url,updatedMs,heading,excerpt` and `words`. The search of `ask`, and
   the last word may be only begun (2 to 4 letters). An empty `q` = the documents changed last, as the index has them. Asking the model server for a model that is not loaded
   swaps it in, and giving up after 2 s does not stop that. So it is first asked what is loaded (`GET …/running` of llama-swap, no token), and the

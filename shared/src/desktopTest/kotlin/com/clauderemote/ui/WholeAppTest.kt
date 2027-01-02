@@ -1,5 +1,6 @@
 package com.clauderemote.ui
 
+import java.io.File
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -78,7 +79,7 @@ class WholeAppTest {
         safeDeleteTree(root)
     }
 
-    private fun app(w: Int, h: Int, view: CRTerminalView, before: (SessionOrchestrator) -> Unit = {}, act: suspend SceneRig.() -> Unit) {
+    private fun app(w: Int, h: Int, view: CRTerminalView, before: (SessionOrchestrator) -> Unit = {}, set: (AppSettings) -> Unit = {}, act: suspend SceneRig.() -> Unit) {
         val o = SessionOrchestrator(servers, tabs, SessionStorage(FakeKeyValueStore())).also { orchestrator = it }
         before(o)
         o.connectionRegistry.remoteExec = object : RemoteExec {
@@ -89,6 +90,7 @@ class WholeAppTest {
                 connectionType = ConnectionType.SSH, tmuxSessionName = "claude-server-$it", status = SessionStatus.ACTIVE))
         }
         val settings = AppSettings(FakeKeyValueStore()).also { it.saveAppearance(it.loadAppearance().copy(terminalView = view)) }
+        set(settings)
         SceneRig.run(w, h, content = {
             App(
                 servers, settings, tabs, o, FolderPolicyStorage(FakeKeyValueStore()), AccountColorStorage(FakeKeyValueStore()),
@@ -134,6 +136,96 @@ class WholeAppTest {
         voice.ask("třetí")
         awaitShown("Nejde to.")
         assertTrue(shows("Tři měsíce.") || shows("Smlouvy"), "the wiki screen stayed")
+    }
+
+    private fun wikiPage() {
+        link.wiki = true; link.wikiRead = true
+        link.pages["a"] = FakeVoiceLink.FakePage("Smlouvy", "Tři měsíce.", "https://wiki.example.com/doc/a")
+        link.docs = listOf(FakeVoiceLink.FakeDoc("Smlouvy", "https://wiki.example.com/doc/a"))
+    }
+
+    private val shots = System.getenv("CR_SHOTS")?.takeIf { it.isNotBlank() }?.let(::File)
+    private fun SceneRig.shot(name: String) { shots?.let { it.mkdirs(); png(File(it, "$name.png")) } }
+
+    private fun panel(view: CRTerminalView, name: String, w: Int = 1600, h: Int = 900, invert: Boolean = false, act: suspend SceneRig.() -> Unit) =
+        app(w, h, view, set = { it.wikiPanelOpen = true; if (invert) it.invertColors = true }) {
+            wikiPage()
+            opened.value = "a"
+            voice.refresh()
+            awaitShown("Hledat ve wiki")
+            act()
+        }
+
+    private fun SceneRig.panelShown() = find("Zavřít panel wiki").isNotEmpty()
+
+    @Test fun theWidthOfTheWindowDecidesAndCrossingItKeepsTheDocument() = panel(CRTerminalView.Transcript, "cross") {
+        assertTrue(panelShown())
+        awaitShown("Smlouvy")
+        click("Smlouvy")
+        awaitShown("Tři měsíce.")
+        shot("chat-1600")
+        resize(1100, 900); assertTrue(panelShown()); shot("chat-1100")
+        resize(840, 900); assertTrue(panelShown()); shot("chat-840")
+        resize(839, 900)
+        assertFalse(panelShown(), "under the limit it is the full screen")
+        assertTrue(shows("Tři měsíce."), "the document stays")
+        resize(1100, 900)
+        assertTrue(panelShown())
+        assertTrue(shows("Tři měsíce."))
+        // the Back stack too: back to the search, then the panel closed
+        click("Zpět")
+        awaitShown("Hledat ve wiki")
+        click("Zavřít panel wiki")
+        frames(20)
+        assertFalse(shows("Hledat ve wiki"))
+        // closed stays closed across the limit
+        resize(700, 900); resize(1100, 900)
+        assertFalse(shows("Hledat ve wiki"))
+    }
+
+    @Test fun thePanelStandsBesideAChatInTheOtherColours() = panel(CRTerminalView.Transcript, "chat", invert = true) {
+        awaitShown("Smlouvy")
+        click("Smlouvy")
+        awaitShown("Tři měsíce.")
+        for (w in listOf(1600, 1100, 840)) {
+            resize(w, 900)
+            assertTrue(panelShown(), "$w")
+            shot("chat-$w-inverted")
+        }
+    }
+
+    @Test fun aDocumentOfAnAnswerAndTheSessionsMenuOpenThePanel() = app(1200, 900, CRTerminalView.Transcript) {
+        wikiPage()
+        opened.value = "a"
+        voice.write(question = true)
+        voice.ask("kolik")
+        awaitShown("1. Smlouvy")
+        click("1. Smlouvy")
+        awaitShown("Tři měsíce.")
+        assertTrue(panelShown(), "there is room: beside the session")
+        click("Zavřít panel wiki"); frames(20)
+        voice.dismiss(); frames(20)
+        assertFalse(shows("Tři měsíce."))
+        click("⋮"); frames(20)
+        click("Wiki"); frames(20)
+        assertTrue(panelShown())
+        assertTrue(shows("Tři měsíce."), "the document is where it was left")
+    }
+
+    @Test fun thePanelStandsBesideATerminalAndOnATabletWithLittleHeight() = besideATerminal(invert = false)
+    @Test fun thePanelStandsBesideATerminalInTheOtherColours() = besideATerminal(invert = true)
+
+    private fun besideATerminal(invert: Boolean) = panel(CRTerminalView.Raw, "raw", invert = invert) {
+            awaitShown("Smlouvy")
+            click("Smlouvy")
+            awaitShown("Tři měsíce.")
+            for ((w, h) in listOf(1600 to 900, 1100 to 800, 840 to 800, 960 to 420)) {
+                resize(w, h)
+                assertTrue(panelShown(), "$w x $h")
+                // the session keeps its width: no sidebar squeezing it into a strip
+                assertTrue(find("New session").isNotEmpty() == (w >= 1600), "$w: sidebar")
+                shot("raw-$w-$h" + if (invert) "-inverted" else "")
+            }
     }
 
     private fun walk(w: Int, h: Int) = app(w, h, CRTerminalView.Transcript) {

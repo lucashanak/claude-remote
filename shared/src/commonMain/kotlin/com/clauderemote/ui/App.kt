@@ -700,6 +700,33 @@ fun App(
     }
 
     // Where Back leads, for the system's Back and every screen's arrow alike (ScreenNav).
+    // The wiki beside a session: the window's width decides, never the platform.
+    var windowWidth by remember { mutableStateOf(0) }
+    var wikiOpen by remember { mutableStateOf(appSettings.wikiPanelOpen) }
+    var wikiWidth by remember { mutableStateOf(appSettings.wikiPanelWidth) }
+    fun setWikiOpen(open: Boolean) { wikiOpen = open; appSettings.wikiPanelOpen = open }
+    val wikiWide = windowWidth >= WIKI_SIDE_FROM
+    val wikiRead = voice?.overview?.collectAsState()?.value?.wikiRead == true
+    // was the panel there a frame ago: what a window grown narrow takes with it
+    var wikiBeside by remember { mutableStateOf(false) }
+    val wikiPanelShown = voice != null && wikiRead && wikiOpen && wikiWide && currentScreen == Screen.TERMINAL
+    fun closeWiki() = setWikiOpen(false)
+    fun showWiki() {
+        if (wikiWide && visibleTabs.any { it.id == activeTabId }) { setWikiOpen(true); currentScreen = Screen.TERMINAL }
+        else currentScreen = Screen.WIKI
+    }
+    LaunchedEffect(wikiWide) {
+        if (windowWidth == 0) return@LaunchedEffect
+        val session = visibleTabs.any { it.id == activeTabId }
+        when (wikiMove(wikiWide, currentScreen == Screen.WIKI, wikiBeside && currentScreen == Screen.TERMINAL, session)) {
+            WikiMove.TO_PANEL -> { setWikiOpen(true); currentScreen = Screen.TERMINAL }
+            WikiMove.TO_SCREEN -> currentScreen = Screen.WIKI
+            WikiMove.NONE -> {}
+        }
+        wikiBeside = wikiOpen && wikiWide && currentScreen == Screen.TERMINAL
+    }
+    SideEffect { if (wikiWide) wikiBeside = wikiPanelShown }
+
     fun goBack() {
         // the wiki has a way back of its own: document by document
         if (currentScreen == Screen.WIKI && voice?.reader?.back() == true) return
@@ -708,8 +735,11 @@ fun App(
 
     // Back handler (Android only, no-op on desktop). A drawer or a palette open over the terminal has its own.
     // An open menu or sheet is a window of its own and takes Back first.
+    // Back closes what is open in the panel before it leaves the session
+    fun panelBack() { if (voice?.reader?.back() != true) closeWiki() }
     PlatformBackHandler(enabled = true) {
         when {
+            wikiPanelShown -> panelBack()
             currentScreen != Screen.LAUNCHER -> goBack()
             launcherSearch.active -> launcherSearch.clear()
             else -> hideApp?.invoke()
@@ -1501,6 +1531,40 @@ fun App(
             )
 
             // Main content
+            val wikiSessions = if (voice == null || !wikiRead) null else WikiSessions(
+                server = voiceServerId,
+                beside = activeTabId.takeIf { wikiPanelShown },
+                list = visibleTabs.filter { !it.tmuxSessionName.isEmpty() }.map { WikiSession(it.id, it.tabTitle, it.server.id) },
+                put = { id, line ->
+                    val drafts = PromptDrafts.shared
+                    drafts.of(id).let { it.setInput(wikiDraft(it.text.text, line)) }
+                    drafts.notice = "Odkaz na dokument je v rozepsané zprávě."
+                    if (!wikiPanelShown || id != activeTabId) openPicked(id)
+                },
+            )
+            WikiBeside(
+                show = wikiPanelShown,
+                wanted = wikiWidth,
+                onWanted = { wikiWidth = it; appSettings.wikiPanelWidth = it },
+                onWidth = { windowWidth = it },
+                panel = {
+                    val v = voice ?: return@WikiBeside
+                    val wikiUrl = v.overview.collectAsState().value?.wikiUrl
+                    val uri = androidx.compose.ui.platform.LocalUriHandler.current
+                    WikiPanelKeys(
+                        // the emulator stays composed under the chat on a phone: keys must not land in it from behind
+                        giveBack = { if (!isMobile && appearance.terminalView == com.clauderemote.ui.theme.CRTerminalView.Raw) onFocusTerminal?.invoke() },
+                        onEscape = { if (!v.reader.back()) closeWiki() },
+                    ) { searchFocus, holds ->
+                        WikiScreen(
+                            v.reader, wikiUrl, onBack = { panelBack() },
+                            openOutside = { url -> runCatching { if (onOpenUrl != null) onOpenUrl(url) else uri.openUri(url) } },
+                            sessions = wikiSessions, onClose = { closeWiki() }, onSearchFocus = searchFocus, onHolds = holds,
+                        )
+                    }
+                },
+            ) {
+            Column(Modifier.fillMaxSize()) {
             when (currentScreen) {
                 Screen.LAUNCHER -> {
                     LauncherScreen(
@@ -1585,7 +1649,7 @@ fun App(
                     if (voice == null) LaunchedEffect(Unit) { currentScreen = Screen.LAUNCHER }
                     else VoiceTasksScreen(
                         voice, voiceTargets, onBack = { goBack() }, onDictate = { voice.speak(voiceCapture) }, onLook = { voiceDesk?.look(it) },
-                        onWiki = { voice.reader.start(); currentScreen = Screen.WIKI },
+                        onWiki = { voice.reader.start(); showWiki() },
                     )
                 }
 
@@ -1594,7 +1658,7 @@ fun App(
                     else {
                         val wikiUrl = voice.overview.collectAsState().value?.wikiUrl
                         val uri = androidx.compose.ui.platform.LocalUriHandler.current
-                        WikiScreen(voice.reader, wikiUrl, onBack = { goBack() }, openOutside = { url ->
+                        WikiScreen(voice.reader, wikiUrl, sessions = wikiSessions, onBack = { goBack() }, openOutside = { url ->
                             // no browser to open it: the app must not fall over that
                             runCatching { if (onOpenUrl != null) onOpenUrl(url) else uri.openUri(url) }
                         })
@@ -1926,6 +1990,8 @@ fun App(
                         hardwareKeyboard = hardwareKeyboard,
                         externalShortcuts = externalShortcuts,
                         onFocusTerminal = onFocusTerminal,
+                        besideWiki = wikiPanelShown,
+                        onWiki = if (voice != null && wikiRead) ({ if (wikiPanelShown) closeWiki() else showWiki() }) else null,
                         focusMoves = focusMoves,
                         onKeyboardModeChange = onKeyboardModeChange,
                         onOpenLoginUrl = { url -> onOpenUrl?.invoke(url) },
@@ -2326,6 +2392,8 @@ fun App(
                     )
                 }
             }
+            }
+            }
         }
 
         // above the "+", never over it nor over the top bar
@@ -2337,11 +2405,11 @@ fun App(
         VoicePanel(
             voice, voiceCapture, voiceTargets, voiceDesk, onTasks = { currentScreen = Screen.VOICE_TASKS }, overTerminal = terminalOverVoice, onOpenUrl = onOpenUrl,
             enterSaves = !isMobile,
-            onWiki = { voice.reader.start(); currentScreen = Screen.WIKI },
+            onWiki = { voice.reader.start(); showWiki() },
             onWikiDoc = { url, heading ->
                 answerBehindWiki = (voice.phase.value as? com.clauderemote.voice.assistant.VoicePhase.Wiki)?.id
                 voice.reader.openFromOutside(url, heading)
-                currentScreen = Screen.WIKI
+                showWiki()
             },
         )
         }

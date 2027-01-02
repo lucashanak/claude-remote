@@ -1,5 +1,6 @@
 package com.clauderemote.ui
 
+import com.clauderemote.util.FileLogger
 import com.clauderemote.voice.assistant.wikiLink
 import org.intellij.markdown.MarkdownElementTypes
 import org.intellij.markdown.ast.ASTNode
@@ -31,8 +32,9 @@ class WikiParts internal constructor(
 )
 
 /** A longer list, quote, code block or run of paragraphs is cut into pieces of about this size. */
-private const val PLAIN_LINE = 100
 private const val PIECE = 2_000
+/** The plain text of a document no splitter got through is wrapped at this. */
+private const val PLAIN_LINE = 100
 private const val TABLE_ROWS = 50
 /** A longer table header is not repeated over every piece. */
 private const val MAX_COPIED_HEADER = 1_000
@@ -199,8 +201,42 @@ private fun edits(tree: ASTNode, text: String, definitions: Map<String, Definiti
         }
     }
     walk(tree)
-    (used - refused).forEach { key -> definitions.getValue(key).let { out += Edit(it.from, it.end, "") } }
+    removed(text, (used - refused).map(definitions::getValue)).forEach { out += Edit(it.first, it.last + 1, "") }
     return out.sortedBy { it.from }
+}
+
+/**
+ * What goes with the used [definitions]: their whole lines and one blank line beside them. A line that only went on from a
+ * definition loses its indent too, else it would be code from now on.
+ */
+private fun removed(text: String, definitions: List<Definition>): List<IntRange> {
+    fun lineStart(at: Int) = text.lastIndexOf('\n', at - 1).let { if (at == 0) 0 else it + 1 }
+    fun after(at: Int) = text.indexOf('\n', at).let { if (it < 0) text.length else it + 1 }
+    fun blank(from: Int) = text.substring(from, after(from)).isBlank()
+    val whole = ArrayList<IntRange>()
+    definitions.sortedBy { it.from }.forEach { d ->
+        val start = lineStart(d.from)
+        // one behind a quote mark or a bullet goes alone
+        val range = if (text.substring(start, d.from).isBlank()) start until after(d.end) else d.from until d.end
+        val last = whole.lastOrNull()
+        if (last != null && range.first <= last.last + 1) whole[whole.lastIndex] = last.first..maxOf(last.last, range.last) else whole += range
+    }
+    var done = 0
+    return whole.map { range ->
+        var from = range.first
+        var to = range.last + 1
+        if (from == lineStart(from) && (to >= text.length || text[to - 1] == '\n')) {
+            val before = if (from == 0) -1 else lineStart(from - 1)
+            val blankBefore = before >= done && blank(before)
+            if (to < text.length && blank(to)) to = after(to)
+            else {
+                if ((from == 0 || blankBefore) && (text.startsWith("    ", to) || text.startsWith("\t", to))) while (to < text.length && (text[to] == ' ' || text[to] == '\t')) to++
+                if (blankBefore) from = before
+            }
+        }
+        done = to
+        from until to
+    }
 }
 
 private class Definition(val to: String, val from: Int, val end: Int)
@@ -260,30 +296,18 @@ internal fun plainHeading(raw: String): String {
 
 private fun indent(line: String) = line.length - line.trimStart(' ', '\t').length
 
-private class Cutter(val text: String, val edits: List<Edit>) {
+private class Cutter(val text: String) {
     val blocks = ArrayList<String>()
     val headings = ArrayList<WikiHeading>()
     val tables = HashMap<Int, WikiTable>()
     val depths = HashMap<Int, Int>()
     val cut = HashSet<Int>()
 
-    /** [from]..[to] of the document with its edits, from the start of the line if only blanks stand before. */
+    /** [from]..[to] of the document, from the start of the line if only blanks stand before. */
     fun source(from: Int, to: Int): String {
         var start = from
         while (start > 0 && (text[start - 1] == ' ' || text[start - 1] == '\t')) start--
-        var i = edits.binarySearch { it.from.compareTo(start) }.let { if (it < 0) -it - 1 else it }
-        if (i >= edits.size || edits[i].from >= to) return text.substring(start, to).trimEnd()
-        val out = StringBuilder()
-        var at = start
-        while (i < edits.size && edits[i].from < to) {
-            val e = edits[i++]
-            // one that reaches into the one before it is left out
-            if (e.from < at) continue
-            out.append(text, at, e.from).append(e.text)
-            at = e.to
-        }
-        if (at < to) out.append(text, at, to)
-        return out.toString().trimEnd()
+        return text.substring(start, to).trimEnd()
     }
 
     fun add(piece: String, depth: Int = 0) {
@@ -432,7 +456,11 @@ internal fun splitWikiSafely(
     markdown: String,
     split: (String) -> WikiParts = ::splitWikiDocument,
     byLines: (String) -> WikiParts = { splitByLines(it.replace("\r\n", "\n")) },
-): WikiParts = runCatching { split(markdown) }.recoverCatching { byLines(markdown) }.getOrElse { plainPieces(markdown) }
+): WikiParts = runCatching { split(markdown) }.recoverCatching {
+    // the class only: a message may hold the document's text
+    FileLogger.log("Wiki", "the splitter fell back: ${it::class.simpleName}")
+    byLines(markdown)
+}.getOrElse { plainPieces(markdown) }
 
 /** The text as it is, in pieces of indented code: nothing in it is read as markdown. */
 private fun plainPieces(markdown: String): WikiParts {
@@ -441,6 +469,18 @@ private fun plainPieces(markdown: String): WikiParts {
         .filter { piece -> piece.any { it.isNotBlank() } }
         .map { piece -> piece.joinToString("\n") { "    $it" } }
     return WikiParts(blocks, emptyList(), emptyMap(), emptyMap(), emptySet())
+}
+
+private fun rewritten(text: String, edits: List<Edit>): String {
+    val out = StringBuilder()
+    var at = 0
+    edits.forEach {
+        // one that reaches into the one before it is left out
+        if (it.from < at) return@forEach
+        out.append(text, at, it.from).append(it.text)
+        at = it.to
+    }
+    return out.append(text, at, text.length).toString()
 }
 
 internal fun splitWikiDocument(markdown: String): WikiParts {
@@ -457,14 +497,18 @@ internal fun splitWikiDocument(markdown: String): WikiParts {
         definitions.getOrPut(label(named)) { Definition(to, node.startOffset, node.endOffset) }
     }
     collect(tree)
-    val cutter = Cutter(text, edits(tree, text, definitions))
-    tree.children.forEach(cutter::block)
+    // rewritten as a whole and read again: what goes away may reach from one block of the tree into the next
+    val edits = edits(tree, text, definitions)
+    val drawn = if (edits.isEmpty()) text else rewritten(text, edits)
+    val read = if (edits.isEmpty()) tree else parse(drawn) ?: return splitByLines(drawn)
+    val cutter = Cutter(drawn)
+    read.children.forEach(cutter::block)
     return cutter.parts()
 }
 
 /** For a text the parser would not get through: paragraphs, and headings by their `#`. Nothing is rewritten. */
 private fun splitByLines(text: String): WikiParts {
-    val cutter = Cutter(text, emptyList())
+    val cutter = Cutter(text)
     val lines = text.split('\n')
     val code = fencedLines(lines)
     var from = 0
