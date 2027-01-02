@@ -31,6 +31,7 @@ class WikiParts internal constructor(
 )
 
 /** A longer list, quote, code block or run of paragraphs is cut into pieces of about this size. */
+private const val PLAIN_LINE = 100
 private const val PIECE = 2_000
 private const val TABLE_ROWS = 50
 /** A longer table header is not repeated over every piece. */
@@ -143,37 +144,6 @@ private val LINKS = REFERENCES + MarkdownElementTypes.INLINE_LINK
 private fun label(raw: String) = raw.removeSurrounding("[", "]").trim().lowercase()
 
 /**
- * An ordered list whose every item is written `1.` is counted here, whole, so that a cut does not start it again. A number
- * of more digits is a wider marker: the item's other lines move with it, or they would fall out of the item.
- */
-private fun numberings(tree: ASTNode, text: String, out: ArrayList<Edit>) {
-    if (tree.type == MarkdownElementTypes.ORDERED_LIST) {
-        val items = tree.children.filter { it.type == MarkdownElementTypes.LIST_ITEM }
-        val marks = items.mapNotNull { item -> item.children.firstOrNull { it.type.name == "LIST_NUMBER" } }
-        if (marks.size > 1 && marks.size == items.size && marks.all { it.raw(text).trim().dropLast(1) == "1" }) items.forEachIndexed { i, item ->
-            if (i == 0) return@forEachIndexed
-            val number = (i + 1).toString()
-            val at = marks[i].startOffset + marks[i].raw(text).indexOf('1')
-            out += Edit(at, at + 1, number)
-            // how many quotes the list itself stands in
-            val depth = text.substring(text.lastIndexOf('\n', at) + 1, at).count { it == '>' }
-            var line = text.indexOf('\n', at) + 1
-            while (line in 1 until item.endOffset) {
-                var to = line
-                repeat(depth) {
-                    var k = to
-                    while (k < text.length && text[k] == ' ') k++
-                    if (k < text.length && text[k] == '>') to = if (text.getOrNull(k + 1) == ' ') k + 2 else k + 1
-                }
-                if (to < item.endOffset && text.getOrNull(to) != '\n') out += Edit(to, to, " ".repeat(number.length - 1))
-                line = text.indexOf('\n', line) + 1
-            }
-        }
-    }
-    tree.children.forEach { numberings(it, text, out) }
-}
-
-/**
  * What the document is rewritten in before it is drawn, found in the parser's tree so that nothing in code is touched:
  * an image becomes a link (nothing of a document is ever loaded), a reference becomes an inline link once and for all.
  */
@@ -229,7 +199,6 @@ private fun edits(tree: ASTNode, text: String, definitions: Map<String, Definiti
         }
     }
     walk(tree)
-    numberings(tree, text, out)
     (used - refused).forEach { key -> definitions.getValue(key).let { out += Edit(it.from, it.end, "") } }
     return out.sortedBy { it.from }
 }
@@ -303,13 +272,13 @@ private class Cutter(val text: String, val edits: List<Edit>) {
         var start = from
         while (start > 0 && (text[start - 1] == ' ' || text[start - 1] == '\t')) start--
         var i = edits.binarySearch { it.from.compareTo(start) }.let { if (it < 0) -it - 1 else it }
-        // several edits may stand at one place
-        while (i > 0 && edits[i - 1].from >= start) i--
         if (i >= edits.size || edits[i].from >= to) return text.substring(start, to).trimEnd()
         val out = StringBuilder()
         var at = start
         while (i < edits.size && edits[i].from < to) {
             val e = edits[i++]
+            // one that reaches into the one before it is left out
+            if (e.from < at) continue
             out.append(text, at, e.from).append(e.text)
             at = e.to
         }
@@ -456,6 +425,22 @@ private class Cutter(val text: String, val edits: List<Edit>) {
     }
 
     fun parts() = WikiParts(blocks, headings, tables, depths, cut)
+}
+
+/** No document may keep the reader from its text: a splitter that fails gives way to a simpler one. */
+internal fun splitWikiSafely(
+    markdown: String,
+    split: (String) -> WikiParts = ::splitWikiDocument,
+    byLines: (String) -> WikiParts = { splitByLines(it.replace("\r\n", "\n")) },
+): WikiParts = runCatching { split(markdown) }.recoverCatching { byLines(markdown) }.getOrElse { plainPieces(markdown) }
+
+/** The text as it is, in pieces of indented code: nothing in it is read as markdown. */
+private fun plainPieces(markdown: String): WikiParts {
+    val blocks = markdown.replace("\r", "").split('\n').flatMap { it.chunked(PLAIN_LINE).ifEmpty { listOf("") } }
+        .chunked(PIECE / PLAIN_LINE)
+        .filter { piece -> piece.any { it.isNotBlank() } }
+        .map { piece -> piece.joinToString("\n") { "    $it" } }
+    return WikiParts(blocks, emptyList(), emptyMap(), emptyMap(), emptySet())
 }
 
 internal fun splitWikiDocument(markdown: String): WikiParts {

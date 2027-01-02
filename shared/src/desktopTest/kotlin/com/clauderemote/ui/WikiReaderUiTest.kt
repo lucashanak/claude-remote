@@ -551,6 +551,15 @@ class WikiReaderUiTest {
         }
     }
 
+    @Test fun aSplitterThatThrowsStillShowsTheDocument() {
+        reader.splitter = { throw IndexOutOfBoundsException("splitter") }
+        page("b", "Rozbitý", "1. první řádek")
+        screen {
+            click("Rozbitý")
+            awaitShown("první řádek")
+        }
+    }
+
     private val acts = ArrayList<Pair<String, String?>>()
 
     private fun answerPanel(act: suspend ComponentRig.() -> Unit) = ComponentRig.run(

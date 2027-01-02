@@ -66,7 +66,12 @@ class WikiSplitTest {
             }
         }
 
-        fun block(): List<String> = when (random.nextInt(13)) {
+        fun block(): List<String> = when (random.nextInt(14)) {
+            13 -> {
+                val image = if (random.nextBoolean()) "!" else ""
+                val quote = if (random.nextBoolean()) "> " else ""
+                listOf("1. " + w(), "1. $image[" + w(), "   " + w() + "](/o.png)").map { quote + it }
+            }
             10 -> indented()
             11 -> quoted()
             12 -> listOf(":::info") + quoted().map { it.removePrefix("> ") } + listOf("", numbered() + " " + w(), numbered() + " " + w(), ":::")
@@ -147,8 +152,7 @@ class WikiSplitTest {
         assertEquals(kroky, splitWikiDocument(kroky).blocks.single())
         val notice = splitWikiDocument(":::info\n1. a\n2. b\n\nmezi\n\n1. c\n:::").blocks.joinToString("\n")
         assertTrue("> 2. b" in notice && "> 1. c" in notice, notice)
-        // each list on its own, and only one written 1. all through
-        assertEquals("1. a\n2. b\n\ntext\n\n- x\n  1. c\n  2. d", splitWikiDocument("1. a\n1. b\n\ntext\n\n- x\n  1. c\n  1. d").blocks.joinToString("\n\n").replace("\n\n\n", "\n\n"))
+        for (md in listOf("1. a\n1. b", "1. ledna\n1. února")) assertEquals(md, splitWikiDocument(md).blocks.single())
     }
 
     @Test fun aLongQuoteCutAtADeepItemStaysText() {
@@ -217,11 +221,38 @@ class WikiSplitTest {
         assertEquals(1, parts.blocks.count { "```" in it })
     }
 
-    @Test fun aCountedListKeepsItsNumbers() {
+    @Test fun aListWrittenOnesStaysWrittenOnesAcrossCuts() {
         val parts = splitWikiDocument((1..300).joinToString("\n") { "1. položka " + "slovo ".repeat(5) })
         assertTrue(parts.blocks.size > 3)
-        assertEquals((1..300).toList(), parts.blocks.flatMap { b -> b.lines().map { it.substringBefore('.').toInt() } })
-        assertEquals("1. a\n2. b", splitWikiDocument("1. a\n1. b").blocks.single())
+        assertTrue(parts.blocks.flatMap { it.lines() }.all { it.startsWith("1. položka") })
+    }
+
+    @Test fun linksAndImagesOverTwoLinesInAListOrAQuote() {
+        val forms = listOf(
+            "![obrázek\n   schématu](/x.png)",
+            "[odkaz\n   dva](/x)",
+            "[![obrázek\n   schématu](/x.png)](/y)",
+            "[odkaz\n   dva][r]\n\n[r]: /x",
+            "![obrázek\n   schématu][r]\n\n[r]: /x.png",
+            "[odkaz][r]\n\n[r]: /x\n   \"název odkazu\"",
+        )
+        for (form in forms) for (quote in listOf("", "> ")) {
+            val md = "1. x\n1. $form".lines().joinToString("\n") { quote + it }
+            val drawn = splitWikiDocument(md).blocks.joinToString("\n")
+            assertTrue(drawn.contains("obrázek") || drawn.contains("odkaz"), "$md\n$drawn")
+        }
+    }
+
+    @Test fun aSplitterThatThrowsStillGivesTheText() {
+        val md = "# Nadpis\n\n1. první\n" + "slovo ".repeat(2_000) + "\nkonec"
+        val broken: (String) -> WikiParts = { throw IndexOutOfBoundsException("splitter") }
+        val byLines = splitWikiSafely(md, broken).blocks.joinToString("\n")
+        assertTrue("první" in byLines && "konec" in byLines)
+        val plain = splitWikiSafely(md, broken, broken)
+        val all = plain.blocks.joinToString("\n")
+        assertTrue("# Nadpis" in all && "1. první" in all && "konec" in all)
+        assertTrue(plain.blocks.all { b -> b.length <= 2_100 && b.lines().all { it.startsWith("    ") } })
+        assertEquals(2_000, Regex("slovo").findAll(all.replace("\n    ", "")).count())
     }
 
     @Test fun aWideHeaderIsNotCopiedAndACutLineSaysSo() {

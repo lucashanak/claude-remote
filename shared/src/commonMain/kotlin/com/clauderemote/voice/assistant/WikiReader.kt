@@ -4,6 +4,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import com.clauderemote.ui.WikiLinkTarget
 import com.clauderemote.ui.WikiParts
 import com.clauderemote.ui.splitWikiDocument
+import com.clauderemote.ui.splitWikiSafely
 import com.clauderemote.ui.wikiTarget
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -121,6 +122,9 @@ class WikiReader internal constructor(
         return before.stack.size > 1 || before.stack.size == 1 && !before.fromOutside
     }
 
+    /** Replaced by tests only. */
+    internal var splitter: (String) -> WikiParts = ::splitWikiDocument
+
     fun retry(entry: WikiEntry) {
         change(entry.key) { it.copy(page = WikiPage.Loading) }
         load(entry)
@@ -146,7 +150,7 @@ class WikiReader internal constructor(
             val page = when (val reply = calls.doc(entry.id, entry.url)) {
                 is VoiceReply.Ok -> {
                     val doc = reply.value
-                    val parts = withContext(work) { splitWikiDocument(doc.text) }
+                    val parts = withContext(work) { splitWikiSafely(doc.text, splitter) }
                     keep { listOf(WikiRef(doc.id, doc.title)) + it.filter { r -> r.id != doc.id } }
                     WikiPage.Loaded(doc, parts)
                 }
