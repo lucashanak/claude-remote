@@ -1077,6 +1077,8 @@ class SshTransportIntegrationTest {
         @BeforeClass
         @JvmStatic
         fun boot() {
+        // the default grows to megabytes on some machines and takes in a whole paste: then no write ever blocks
+        TransportWriteGuard.sendBufferForTest = 262_144
         // NO SILENT SKIP. The Gradle task already refuses to run without
         // sshd/tmux/jq (see :shared:integrationTest's doFirst), so an unsupported
         // box HERE is a wiring problem — and a JUnit "skipped" on these tests is
@@ -1090,6 +1092,7 @@ class SshTransportIntegrationTest {
         @AfterClass
         @JvmStatic
         fun shutdown() {
+            TransportWriteGuard.sendBufferForTest = null
             if (::fixture.isInitialized) fixture.close()
         }
     }

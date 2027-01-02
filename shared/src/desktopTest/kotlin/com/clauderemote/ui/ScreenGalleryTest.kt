@@ -46,10 +46,17 @@ import com.clauderemote.session.PendingClosesState
 import com.clauderemote.session.ReconnectInfo
 import com.clauderemote.session.RestoreAction
 import com.clauderemote.session.SlashCommand
+import com.clauderemote.session.service.CommFlags
 import com.clauderemote.session.service.JarvisAlert
 import com.clauderemote.session.service.JarvisAlertKind
 import com.clauderemote.session.service.JarvisFeed
 import com.clauderemote.session.service.crp.install.CrdInstallService
+import com.clauderemote.session.service.crp.pair.DeviceKeyState
+import com.clauderemote.session.service.crp.pair.KeyFail
+import com.clauderemote.session.service.crp.pair.PairTexts
+import com.clauderemote.session.service.crp.path.CrpPath
+import com.clauderemote.session.service.crp.path.NetPathState
+import com.clauderemote.session.service.crp.path.NetPathWhy
 import com.clauderemote.storage.AccountColorStorage
 import com.clauderemote.storage.AppSettings
 import com.clauderemote.storage.FakeKeyValueStore
@@ -179,9 +186,10 @@ class ScreenGalleryTest {
             config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text.contains(label) } ||
                 config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it.contains(label) }
 
-        /** Presses the first control whose text or description contains [label]. */
-        suspend fun click(label: String) {
-            val n = nodes().firstOrNull { it.says(label) && it.config.contains(SemanticsActions.OnClick) } ?: error("nothing to click says '$label'")
+        /** Presses the first ([last]: the last, so that of a dialog) control whose text or description contains [label]. */
+        suspend fun click(label: String, last: Boolean = false) {
+            val all = nodes().filter { it.says(label) && it.config.contains(SemanticsActions.OnClick) }
+            val n = (if (last) all.lastOrNull() else all.firstOrNull()) ?: error("nothing to click says '$label'")
             n.config[SemanticsActions.OnClick].action!!.invoke()
             frames(12)
         }
@@ -437,7 +445,7 @@ class ScreenGalleryTest {
     @Test fun serverEdit() {
         val advanced: suspend Stage.() -> Unit = { click("Advanced") }
         shot("server-dialog", "novy", sizes) { ServerEditDialog(null, {}, {}, onPickKeyFile = {}) }
-        shot("server-dialog", "upravit", sizes + phone.glass() + phone.tall(1500)) { ServerEditDialog(D.atlas, {}, {}, onPickKeyFile = {}, onDelete = {}, onManageAccounts = {}) }
+        shot("server-dialog", "upravit", sizes + phone.glass() + phone.tall(1500)) { ServerEditDialog(D.atlas, {}, {}, onPickKeyFile = {}, onDelete = {}, onManageAccounts = {}, onDirectConnection = {}) }
         shot("server-dialog", "pokrocile", listOf(phone.tall(1500), desktop), act = advanced) { ServerEditDialog(D.atlas, {}, {}, onPickKeyFile = {}, onDelete = {}, onManageAccounts = {}) }
         shot("server-dialog", "dlouhe", sizes) { ServerEditDialog(D.longServer, {}, {}, onPickKeyFile = {}, onDelete = {}, onManageAccounts = {}) }
         GalleryRig.flow<List<HostKeyMismatchException>>(HostKeyPins.refusals).value = listOf(refusal)
@@ -462,7 +470,7 @@ class ScreenGalleryTest {
             SettingsScreen(
                 s, "1.0.700", {}, onCheckUpdate = {}, onExportServers = {}, onImportServers = {}, onViewLog = {}, onTestNotification = {}, sshKeyManager = keyManager,
                 appearance = look, onAppearanceChange = {}, notificationsBlocked = { true }, hookServers = named,
-                jarvisAccounts = { JarvisAccountsCard(rig.orch, listOf(jarvisTab)) }, crdServers = { CrdServersBlock(named, crd, s) },
+                jarvisAccounts = { JarvisAccountsCard(rig.orch, listOf(jarvisTab)) }, crdServers = { CrdServersBlock(named, crd, s) {} },
             )
         }
         shot("nastaveni", "bezny", everything) { screen(D.servers, keys) }
@@ -470,6 +478,66 @@ class ScreenGalleryTest {
         shot("nastaveni", "prazdny", listOf(phone.whole(9000)), settle = 40) { screen(emptyList(), SshKeyManager(FakeKeyValueStore())) }
         shot("nastaveni", "novy-klic", listOf(phone), act = { click("Generate key") }) { screen(D.servers, keys) }
         shot("nastaveni", "hooky-potvrzeni", listOf(phone), act = { click("Install hooks on server") }) { screen(D.servers, keys) }
+    }
+
+    /** Direct connections: the rig has the real service over a server in memory. */
+    @Test fun directConnectionScreen() {
+        val at = listOf(phone.whole(4000), desktop.whole(3000)); val asked = basic; val phoneOnly = listOf(phone.whole(4000))
+        val made = ArrayList<NetScreenRig>()
+        fun state(name: String, sizes: List<Size> = at, act: suspend Stage.(NetScreenRig) -> Unit = {}, prepare: suspend NetScreenRig.() -> Unit) = sizes.forEach { size ->
+            CommFlags.resetForTest()
+            val r = NetScreenRig().also { made += it; it.flags() }
+            runBlocking { r.prepare() }
+            shot("prime", name, listOf(size), settle = 30, act = { act(r) }) { NetDevicesScreen(r.server, r.service, r.commands, {}, { "ssh-ed25519" }, { "Pixel" }) }
+        }
+        val old = NetScreenRig.OLD
+        try {
+            state("bez-klice") { savedSsh = null }
+            state("porovnani") { }
+            state("porovnani-ne", act = { click(PairTexts.COMPARED_NO) }) { }
+            state("zavreno") { net.isSetUp = false; compared() }
+            state("zavreno-bez-priznaku") { flags(net = false); net.isSetUp = false; compared() }
+            state("zavreno-bez-crd", phoneOnly) { flags(net = false, crd = false); net.isSetUp = false; compared() }
+            state("otevrit", asked, { click("Open the entry") }) { net.isSetUp = false; compared() }
+            state("otevrit-tailscale", asked, { type("100.64.0.7:8443"); click("Open the entry") }) { net.isSetUp = false; compared() }
+            state("loopback", phoneOnly, { type("127.0.0.1:8443") }) { net.isSetUp = false; compared() }
+            state("otevreno-ceka", act = { click("Open the entry"); click("Open", last = true) }) { net.isSetUp = false; compared() }
+            state("nahradit", asked, { click("Pair this device") }) { net.devices += old.copy(dev = dev); compared() }
+            state("novy-klic", asked, { click("Pair this device") }) { keys.state = DeviceKeyState.Failed(KeyFail.RIGHTS); compared() }
+            state("paruje", act = { click("Pair this device") }) { compared(); net.before = { if (net.sent.last().startsWith("pair")) awaitCancellation() } }
+            state("sparovano-primo") { net.devices += old; paired(); path.value = NetPathState(CrpPath.DIRECT, NetPathWhy.DIRECT, 0) }
+            state("sparovano-ceka", phoneOnly) { paired(); why(NetPathWhy.WAITS) }
+            state("sparovano-bez-priznaku", phoneOnly) { paired(); flags(net = false) }
+            state("vypnuto-zde", phoneOnly, { click("Use the direct connection") }) { paired(); why(NetPathWhy.NOT_PAIRED) }
+            state("neprijima") { paired(); net.devices.clear(); why(NetPathWhy.TURNED_AWAY) }
+            state("cizi-stroj") { paired(); why(NetPathWhy.OTHER_KEY) }
+            state("jiny-klic", phoneOnly) { paired(); net.pin = "d6".repeat(32); why(NetPathWhy.OTHER_KEY) }
+            for (w in listOf(NetPathWhy.UNREACHABLE, NetPathWhy.FELL)) state("duvod-${w.wire}", phoneOnly) { paired(); why(w) }
+            state("nelze-precist") { paired(); listed { it.replace("ENTRY ready", "ENTRY closed devices").replace("devices=ok", "devices=bad") } }
+            state("neznamo", act = { click("Close the entry"); frames(700) }) { net.devices += old; paired(); net.answer = { _, cmd -> if (cmd == "list") null else "" } }
+            suspend fun NetScreenRig.listedOnce() { net.devices += old; paired(); commands.refresh(id); while (!commands.state(id).fresh) kotlinx.coroutines.delay(5) }
+            state("cte-znovu") { listedOnce(); net.before = { awaitCancellation() } }
+            state("obnova-selhala") { listedOnce(); net.answer = { _, _ -> "" } }
+            state("sparovano-prechazi", act = { click("Pair this device"); frames(3) }) { net.devices += old; compared() }
+            state("ceka-bez-priznaku", phoneOnly) { flags(net = false); compared() }
+            state("zustava-zavreno", act = { click("Open the entry"); click("Open", last = true) }) {
+                net.devices += old; net.switch = "0123456789abcdef"; compared()
+                net.answer = { _, cmd -> if (cmd.startsWith("on ")) { listed { it.replace("ENTRY ready", "ENTRY closed crd.off") } }; null }
+            }
+            state("otevira-se", act = { click("Open the entry"); click("Open", last = true) }) {
+                net.isSetUp = false; compared(); net.before = { if (net.sent.last().startsWith("on ")) awaitCancellation() }
+            }
+            state("odebrat", asked, { click("Remove") }) { net.devices += old; paired() }
+            state("odebrano", act = { click("Remove"); click("Remove", last = true) }) { net.devices += old; paired() }
+            state("ztracene", phoneOnly, { click("Lost a device?") }) { paired() }
+            state("reset", asked, { click("Reset direct connections") }) { paired() }
+            state("po-resetu", act = { click("Reset direct connections"); click("Reset", last = true) }) { paired() }
+            state("bez-ssh", phoneOnly) { paired(); net.answer = { _, _ -> "" }; listed { "" } }
+            state("nepodporuje", phoneOnly) { compared(); keys.state = DeviceKeyState.Unsupported; why(NetPathWhy.UNSUPPORTED) }
+            state("velke-pismo", listOf(phoneBig.whole(6000), narrow.whole(5000))) { net.devices += old.copy(name = "A tablet with quite a long name of its own in the kitchen"); paired() }
+        } finally {
+            made.forEach { it.close() }; CommFlags.resetForTest()
+        }
     }
 
     @Test fun accountsScreen() {

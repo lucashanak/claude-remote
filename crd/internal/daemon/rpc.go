@@ -16,6 +16,8 @@ type RPCConn interface {
 	Done() <-chan struct{}
 	// PreludeEnv is the environment the shim forwarded in its prelude (spec §2.2, §6.4), kept per connection.
 	PreludeEnv() map[string]string
+	// Dev is the device: from the network the one the key is listed under, on the socket what HELLO said.
+	Dev() string
 }
 
 // RPCHandler serves the RPC frames of every connection.
@@ -62,3 +64,6 @@ func passwdUser() string {
 
 // PreludeEnv implements RPCConn.
 func (c *conn) PreludeEnv() map[string]string { return c.env }
+
+// Dev implements RPCConn.
+func (c *conn) Dev() string { return c.dev }

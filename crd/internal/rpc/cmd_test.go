@@ -218,6 +218,7 @@ type bare struct{ c *fconn }
 
 func (b bare) ID() string                    { return b.c.ID() }
 func (b bare) Send(f crp.Frame)              { b.c.Send(f) }
+func (b bare) Dev() string                   { return b.c.Dev() }
 func (b bare) Done() <-chan struct{}         { return b.c.Done() }
 func (b bare) PreludeEnv() map[string]string { return b.c.env }
 

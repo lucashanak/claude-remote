@@ -6,12 +6,14 @@ import com.clauderemote.model.ClaudeModel
 import com.clauderemote.model.ClaudeSession
 import com.clauderemote.model.ConnectionType
 import com.clauderemote.model.SessionStatus
+import com.clauderemote.model.SshServer
 import com.clauderemote.session.SessionOrchestrator
 import com.clauderemote.session.TabManager
 import com.clauderemote.session.service.CommFlags
 import com.clauderemote.session.service.OutgoingMessage
 import com.clauderemote.session.service.crp.codec.CrpInOnce
 import com.clauderemote.session.service.crp.conn.CrpKeyValueStore
+import com.clauderemote.session.service.crp.layer.CrpNet
 import com.clauderemote.session.service.crp.layer.CrpProcessState
 import com.clauderemote.storage.ServerStorage
 import com.clauderemote.util.FileLogger
@@ -41,6 +43,9 @@ internal class InputCrdRig(
     val fx: CrdFixture = CrdFixture.start("MaxSessions 30\n", binary = binary)
     val f: SshdFixture = fx.f
     val serverId: String = f.server.id
+
+    /** What the apps connect to; a test may put a way that falls in between. */
+    var server: SshServer = f.server
     val logs = CopyOnWriteArrayList<String>()
     private val apps = CopyOnWriteArrayList<App>()
     private val savedLog = FileLogger.platformLog
@@ -58,21 +63,22 @@ internal class InputCrdRig(
     }
 
     /** One start of the app on one device. The same [store] and [install] again = the same device after a restart. */
-    inner class App(val install: String = "desktop-b6000001", val store: ConcurrentHashMap<String, String> = ConcurrentHashMap()) {
-        private val storage = ServerStorage(InMemoryKeyValueStore()).also { it.addServer(f.server) }
+    inner class App(val install: String = "desktop-b6000001", val store: ConcurrentHashMap<String, String> = ConcurrentHashMap(),
+                    net: ((ServerStorage) -> CrpNet)? = null) {
+        private val storage = ServerStorage(InMemoryKeyValueStore()).also { it.addServer(server) }
         val tabs = TabManager()
         val orch = SessionOrchestrator(storage, tabs)
         private var closed = false
 
         init {
             apps += this
-            orch.attachCrp(CrpKeyValueStore(read = { store[it] }, writeSync = { k, v -> store[k] = v }), install, { System.nanoTime() / 1_000_000 }, "1.0.600")
+            orch.attachCrp(CrpKeyValueStore(read = { store[it] }, writeSync = { k, v -> store[k] = v }), install, { System.nanoTime() / 1_000_000 }, "1.0.600", net?.invoke(storage))
         }
 
         /** A tab attached to the tmux session [tui]; ACTIVE when this returns. */
         fun open(tui: Tui, id: String = tui.name): String {
             tabs.addTab(ClaudeSession(
-                id = id, server = f.server, folder = f.home.absolutePath, mode = ClaudeMode.NORMAL, model = ClaudeModel.DEFAULT,
+                id = id, server = server, folder = f.home.absolutePath, mode = ClaudeMode.NORMAL, model = ClaudeModel.DEFAULT,
                 tmuxSessionName = tui.name, connectionType = ConnectionType.SSH,
             ))
             runBlocking { withTimeout(90_000) { orch.reconnectSession(id) } }

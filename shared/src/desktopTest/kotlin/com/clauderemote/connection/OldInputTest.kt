@@ -1,11 +1,21 @@
 package com.clauderemote.connection
 
+import com.clauderemote.model.ClaudeMode
+import com.clauderemote.model.ClaudeModel
+import com.clauderemote.model.ClaudeSession
+import com.clauderemote.model.ConnectionType
+import com.clauderemote.model.SshServer
 import com.clauderemote.session.BudgetFixture
+import com.clauderemote.session.TabManager
+import com.clauderemote.session.service.ConnectionRegistry
+import com.clauderemote.session.service.crp.input.InputFence
 import com.clauderemote.storage.FakeKeyValueStore
 import com.clauderemote.storage.ServerStorage
 import com.jcraft.jsch.FakeSession
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -34,6 +44,19 @@ class OldInputTest {
         val t0 = System.nanoTime()
         pool.awaitOldInput(target)
         return (System.nanoTime() - t0) / 1_000_000
+    }
+
+    /** What was sent over crd and not answered may still be written, too. */
+    @Test fun aShellWaitsForTheInputOfTheConnectionToCrd() = runBlocking {
+        val asked = ArrayList<String>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val pool = ServerTransportPool(ServerStorage(FakeKeyValueStore()), oldCrdInput = { asked += it.tmux; release.await() })
+        val into = async { pool.awaitOldInput(target("a", "one")) }
+        delay(300)
+        assertFalse(into.isCompleted)
+        release.complete(Unit)
+        withTimeout(1_000) { into.await() }
+        assertEquals(listOf("one"), asked)
     }
 
     @Test fun onlyTheSameTabOrTheSameSessionWaits() = runBlocking {
@@ -212,6 +235,107 @@ class OldInputTest {
         assertTrue(replaced.indexOf("shells.forEach { it.announceEnd() }") in 0 until replaced.indexOf(".launch"), "the new orchestrator connects right after")
         val registry = java.io.File("src/commonMain/kotlin/com/clauderemote/session/service/ConnectionRegistry.kt").readText()
         assertTrue("serverId = serverId)" in registry.substringAfter("transportPools.getOrPut(serverId)").substringBefore("\n"))
+    }
+
+    /** What was typed over crd is old input for the pool of a registry too, by the session's name and by the tab. */
+    @Test fun thePoolOfARegistryWaitsForTheInputSentOverCrd() = runBlocking {
+        val registry = ConnectionRegistry(ServerStorage(FakeKeyValueStore()), TabManager())
+        for ((to, by) in listOf(target("other", "one") to "name", target("a", "renamed") to "tab")) {
+            val key = InputFence.sent("srv-wire", "one", "d", 30_000, "a")
+            val pool = registry.transportPool("srv-wire")
+            val into = async(Dispatchers.Default) { pool.awaitOldInput(to) }
+            withTimeout(5_000) { pool.awaitOldInput(target("b", "two")) }
+            delay(300)
+            assertFalse(into.isCompleted, by)
+            key.settled()
+            withTimeout(5_000) { into.await() }
+        }
+    }
+
+    /** An answer that takes another way than the terminal is refused while a key hangs in crd, not right behind each key. */
+    @Test fun inputThatHangsInCrdIsPendingForWhatGoesAnotherWay() = runBlocking {
+        val registry = ConnectionRegistry(ServerStorage(FakeKeyValueStore()), TabManager())
+        fun tab(id: String, tmux: String) = ClaudeSession(id = id, server = SshServer(id = "srv-hang", name = "s", host = "h", username = "u"), folder = "/", mode = ClaudeMode.NORMAL, model = ClaudeModel.DEFAULT, tmuxSessionName = tmux, connectionType = ConnectionType.SSH)
+        var ended = false
+        val key = InputFence.sent("srv-hang", "one", "d", 30_000, "a") { ended }
+        assertFalse(registry.oldInputPending(tab("a", "one")))
+        ended = true
+        assertTrue(registry.oldInputPending(tab("a", "one")))
+        assertTrue(registry.oldInputPending(tab("a", "renamed")))
+        assertFalse(registry.oldInputPending(tab("b", "two")))
+        key.settled()
+        assertFalse(registry.oldInputPending(tab("a", "one")))
+    }
+
+    private fun waiting(vararg tabs: String) = OldInputWaits.running.value.map { it.tab }.filter { it in tabs }
+
+    private suspend fun awaitWaiting(vararg tabs: String) = withTimeout(5_000) { while (waiting(*tabs).toSet() != tabs.toSet()) delay(5) }
+
+    /** What the strip over the terminal goes by: the wait is there while it runs, and gone with it, however it ends. */
+    @Test fun aWaitIsKnownUntilItEndsInAnyWay() = runBlocking {
+        var closed = false
+        pool.closing(target("known-a", "known"), session()) { closed }
+        val answered = async { pool.awaitOldInput(target("known-a", "known")) }
+        awaitWaiting("known-a")
+        closed = true
+        answered.await()
+        assertEquals(emptyList(), waiting("known-a"), "sshd answered")
+
+        pool.closing(target("known-a", "known"), session()) { false }
+        val late = async { pool.awaitOldInput(target("known-a", "known")) }
+        awaitWaiting("known-a")
+        withTimeout(10_000) { late.await() }
+        assertEquals(emptyList(), waiting("known-a"), "its five seconds are over")
+
+        pool.closing(target("known-a", "known"), session()) { false }
+        val cancelled = async { pool.awaitOldInput(target("known-a", "known")) }
+        awaitWaiting("known-a")
+        cancelled.cancelAndJoin()
+        assertEquals(emptyList(), waiting("known-a"), "its caller is gone")
+
+        pool.closing(target("known-b", "known-too"), session(pulse = false)) { false }
+        val failed = async { runCatching { pool.awaitOldInput(target("known-b", "known-too")) } }
+        awaitWaiting("known-b")
+        assertTrue(failed.await().exceptionOrNull() is java.io.IOException)
+        assertEquals(emptyList(), waiting("known-b"), "it failed")
+    }
+
+    /** Input sent over crd is waited for first, and is the longer wait of the two. */
+    @Test fun theWaitForInputSentOverCrdIsKnownToo() = runBlocking {
+        val release = CompletableDeferred<Unit>()
+        val pool = ServerTransportPool(ServerStorage(FakeKeyValueStore()), oldCrdInput = { release.await() })
+        val into = async { pool.awaitOldInput(target("known-crd", "one")) }
+        awaitWaiting("known-crd")
+        release.complete(Unit)
+        into.await()
+        assertEquals(emptyList(), waiting("known-crd"))
+    }
+
+    /** Two tabs of one session, and a tab of another server's session of that name: each is known by itself. */
+    @Test fun theWaitsOfTwoTabsAreTwo() = runBlocking {
+        val releases = listOf("two-a", "two-b", "two-c").associateWith { CompletableDeferred<Unit>() }
+        fun pool(id: String) = ServerTransportPool(ServerStorage(FakeKeyValueStore()), serverId = id, oldCrdInput = { releases.getValue(it.tab).await() })
+        val one = pool("waits-one"); val other = pool("waits-two")
+        val waits = listOf(one to "two-a", one to "two-b", other to "two-c").map { (p, tab) -> async { p.awaitOldInput(target(tab, "one")) } }
+        awaitWaiting("two-a", "two-b", "two-c")
+        releases.getValue("two-a").complete(Unit)
+        waits[0].await()
+        assertEquals(setOf("two-b", "two-c"), waiting("two-a", "two-b", "two-c").toSet())
+        releases.getValue("two-c").complete(Unit)
+        waits[2].await()
+        assertEquals(listOf("two-b"), waiting("two-a", "two-b", "two-c"))
+        releases.getValue("two-b").complete(Unit)
+        waits[1].await()
+        assertEquals(emptyList(), waiting("two-a", "two-b", "two-c"))
+    }
+
+    /** A tab may wait twice at once (the pool of a replaced orchestrator): the end of one wait is not the end of the other. */
+    @Test fun twoWaitsOfOneTabEndEachForItself() = runBlocking {
+        val first = OldInputWaits.begin("twice"); val second = OldInputWaits.begin("twice")
+        OldInputWaits.end(second)
+        assertEquals(listOf(first), OldInputWaits.running.value.filter { it.tab == "twice" })
+        OldInputWaits.end(first)
+        assertEquals(emptyList(), waiting("twice"))
     }
 
     /** All tabs that ride the transport are closed over a stuck write, but a lease that waited for its handshake is about to take it. */

@@ -140,6 +140,11 @@ jobs:
       - name: Build crd for the integration tests
         run: bash crd/build.sh "$RUNNER_TEMP/crd-it"
 
+      # NetCarrier*IntegrationTest runs the app's TLS carrier against crd's network entry; without NETPEER_BIN it FAILS in CI.
+      - name: Build netpeer for the integration tests
+        working-directory: crd
+        run: CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/netpeer" ./internal/netin/netpeer
+
       # Real sshd + real tmux + the real embedded restore.sh.
       #
       # NOT covered: the Claude Code CLI itself. It needs OAuth and would draw on
@@ -148,6 +153,7 @@ jobs:
       - name: Integration tests
         env:
           CRD_BIN: ${{ runner.temp }}/crd-it/crd-linux-amd64
+          NETPEER_BIN: ${{ runner.temp }}/netpeer
         run: ./gradlew :shared:integrationTest -PcrItHeavy=false -PtestShard=${{ matrix.shard }}/5
 
       - name: Upload test reports
@@ -230,7 +236,7 @@ jobs:
           /usr/bin/python3 -c 'import numpy'
           /usr/bin/python3 -m unittest discover -s tools/jarvis -v
 
-  # B2 C0i-5: the heavy crd integration classes (CmdCrdIntegrationTest, CrdEvIntegrationTest, InputCrdIntegrationTest, StartCrdIntegrationTest, TermCrdIntegrationTest, TxCrdIntegrationTest, TxHandoverIntegrationTest;
+  # B2 C0i-5: the heavy crd integration classes (CmdCrdIntegrationTest, CrdEvIntegrationTest, CrdNetPathIntegrationTest, InputCrdIntegrationTest, PathCrdIntegrationTest, StartCrdIntegrationTest, TermCrdIntegrationTest, TxCrdIntegrationTest, TxHandoverIntegrationTest;
   # list in shared/build.gradle.kts, -PcrItHeavy=only) against the crd binary built from this commit, as the
   # job `integration` does. Invariants checked by scripts/ci/test-tests-gate.sh: no `needs`, no `if`, no
   # `continue-on-error`, a timeout below the release gate's 55 min, CRD_BIN set to the binary built here, and the job
@@ -355,6 +361,12 @@ jobs:
         working-directory: protocol/crp/golden
         run: python3 -I gen.py --check
 
+      - name: Network vectors are what their generator writes
+        run: python3 -I ../protocol/crp/net/gen.py --check
+
+      - name: Vectors of crd net are what their generator writes
+        run: python3 -I ../protocol/crp/net/gen_admin.py --check
+
       - name: crdlint (tmux gate, codec writer, signals, test harness rules)
         run: go run ./tools/crdlint .
 
@@ -374,6 +386,10 @@ jobs:
       # new inputs on top of the corpus the step above ran; a finding is a file of testdata/fuzz to commit
       - name: Short fuzzing of what the terminal reads (keys, mouse, replies, tmux output)
         run: for f in FuzzKeys FuzzMouse FuzzReply FuzzClean FuzzCut; do go test -run '^$' -fuzz "^$f\$" -fuzztime 20s ./internal/term; done
+
+      # 1x: the handshake is random, so minimizing an input by its coverage would eat the whole time
+      - name: Short fuzzing of what the network can send (device list, switch, handshake, certificate)
+        run: for f in FuzzDevices FuzzOn FuzzHandshake FuzzClientCertificate; do go test -run '^$' -fuzz "^$f\$" -fuzztime 20s -fuzzminimizetime 1x ./internal/netin; done
 
       - name: Static binary
         run: |

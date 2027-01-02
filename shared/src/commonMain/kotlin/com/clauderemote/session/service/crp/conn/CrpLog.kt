@@ -18,6 +18,9 @@ internal object CrpLog {
 
     fun srv(s: String?): String =
         (s ?: "").filter { !it.isISOControl() && it != '\u2028' && it != '\u2029' && it.category != CharCategory.FORMAT }.take(SRV_MAX)
+
+    /** The end of a line that names the way of a connection; nothing when there is only one ([CrpTransport.way]). */
+    fun path(way: String?): String = if (way == null) "" else " path=${word(way)}"
 }
 
 /**

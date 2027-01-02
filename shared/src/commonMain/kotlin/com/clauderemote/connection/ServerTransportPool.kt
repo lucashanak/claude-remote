@@ -149,6 +149,8 @@ class ServerTransportPool(
     private val beforeHandshake: suspend () -> Unit = {},
     /** The server entry this pool belongs to; null = one of its own (tests). */
     private val serverId: String? = null,
+    /** Suspends while input sent over crd may still be written into the target's tmux session. */
+    private val oldCrdInput: suspend (Target) -> Unit = {},
 ) {
 
     private class Transport(
@@ -190,7 +192,7 @@ class ServerTransportPool(
         val occupancy: Int get() = lessees.size + reserved + extraChannels
         /** Write-timeout zombie flag — see [reportDead]. */
         @Volatile var reportedDead = false
-        val usable: Boolean get() = !reportedDead && session.isConnected
+        val usable: Boolean get() = !reportedDead && session.isConnected && !HostKeyLinks.isEnded(session)
     }
 
     /**
@@ -736,7 +738,7 @@ class ServerTransportPool(
      * that nobody reported yet still looks usable. Its socket is closed when that takes longer than [CUT_WAIT_MS].
      */
     private fun retire(t: Transport): Job = scope.launch {
-        if (t.usable) withTimeoutOrNull(LANDING_MS) { t.closing.toList().joinAll() }
+        if (t.usable) withTimeoutOrNull(LANDING_MS) { t.closing.snapshot().joinAll() }
         val ending = scope.launch { try { t.session.disconnect() } catch (_: Exception) {} }
         if (!t.usable || withTimeoutOrNull(CUT_WAIT_MS) { ending.join() } == null) LinkPulse.of(t.session)?.abort?.invoke()
     }
@@ -825,13 +827,14 @@ class ServerTransportPool(
     }
 
     /**
-     * Returns once no closed connection can bring input into [target] any more; a new one takes none before that. Throws when an
-     * end cannot be made sure of.
+     * Returns once no closed connection can bring input into [target] any more, a crd one neither; a new one takes none before that.
+     * Throws when an end cannot be made sure of. The strip over the tab's terminal says that it waits ([OldInputWaits]).
      */
-    suspend fun awaitOldInput(target: Target) {
+    suspend fun awaitOldInput(target: Target): Unit = OldInputWaits.during(target.tab) {
+        oldCrdInput(target)
         while (true) {
             val left = unsettled(target)
-            if (left.isEmpty()) return
+            if (left.isEmpty()) break
             if (left.any { it.unsure }) throw java.io.IOException("the closed shell of ${target.tmux} may still deliver its input")
             kotlinx.coroutines.delay(OLD_INPUT_POLL_MS)
         }
@@ -876,7 +879,7 @@ class ServerTransportPool(
      * stuck in a socket ([cut]).
      */
     fun teardownAll() {
-        val all = transports.toList()
+        val all = transports.snapshot()
         all.forEach {
             it.reportedDead = true
             // F4: the read loops that EOF now must say it was us (a network change), not the network
@@ -1075,3 +1078,9 @@ internal class TransportEnd(private val label: String) : com.jcraft.jsch.Logger 
         fun of(session: Session?): TransportEnd? = try { session?.logger as? TransportEnd } catch (_: Throwable) { null }
     }
 }
+
+/**
+ * What the list holds now. Never `toList()`: for a list of one Kotlin asks the size first and the element then, and
+ * whoever takes the last one away in between makes it throw (GHA 2027-01-02, a network loss beside a replaced transport).
+ */
+internal fun <T> java.util.concurrent.CopyOnWriteArrayList<T>.snapshot(): List<T> = ArrayList(this)

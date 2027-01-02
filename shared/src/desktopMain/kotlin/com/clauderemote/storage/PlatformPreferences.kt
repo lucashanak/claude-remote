@@ -31,9 +31,16 @@ actual class PlatformPreferences : KeyValueStore {
     }
 
     override fun getString(key: String, default: String): String = props.getProperty(key, default)
+    @Synchronized
     override fun putString(key: String, value: String) { props.setProperty(key, value); save() }
     // Already a blocking file write above — same implementation serves both.
     override fun putStringSync(key: String, value: String) { putString(key, value) }
+    /** One hold of the lock from the old value to its return: no [save] of another key may write the refused value meanwhile. */
+    @Synchronized
+    override fun putStringOrThrow(key: String, value: String) {
+        val old = props.getProperty(key)
+        writeOrPutBack({ putString(key, value); true }, { if (old == null) props.remove(key) else props.setProperty(key, old) })
+    }
     override fun getInt(key: String, default: Int): Int = props.getProperty(key)?.toIntOrNull() ?: default
     override fun putInt(key: String, value: Int) { props.setProperty(key, value.toString()); save() }
     override fun getBoolean(key: String, default: Boolean): Boolean = props.getProperty(key)?.toBooleanStrictOrNull() ?: default

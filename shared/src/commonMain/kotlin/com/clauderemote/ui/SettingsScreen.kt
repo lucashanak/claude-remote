@@ -846,6 +846,10 @@ internal fun CrdServersBlock(
     settings: AppSettings,
     /** The CRP layer (B2a E8): its line per server; null = not wired. */
     crp: com.clauderemote.session.service.crp.layer.CrpLayer? = null,
+    /** Whether a server gets [onDirectConnection], by its effective `crd-net`. */
+    directOffered: (serverId: String, crdNet: Boolean) -> Boolean = { _, on -> on },
+    /** Opens the screen of a server's direct connections; null = not wired. */
+    onDirectConnection: ((serverId: String) -> Unit)? = null,
 ) {
     if (servers.isEmpty()) return
     val c = CRTheme.colors
@@ -892,6 +896,10 @@ internal fun CrdServersBlock(
                 OutlinedButton(enabled = m.canCheck, onClick = {
                     notice = if (service.request(id, CrdInstaller.Mode.STATUS)) null else "Something is already running on $name."
                 }) { Text("Check status") }
+                onDirectConnection?.let { open ->
+                    val flags by androidx.compose.runtime.key(id) { remember { CommFlags.effectiveFlow(id) }.collectAsState() }
+                    if (directOffered(id, flags.crdNet)) OutlinedButton(onClick = { open(id) }) { Text("Direct connection") }
+                }
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),

@@ -49,6 +49,9 @@ class HostKeyIntegrationTest {
     private suspend fun connect(server: com.clauderemote.model.SshServer = fixture.server, output: StringBuilder? = null) =
         manager().connect(server, onOutput = { output?.append(it) }, onConnectionLost = {})
 
+    private fun SshdFixture.jschSession() =
+        JSch().apply { addIdentity("k", privateKey.toByteArray(), null, null) }.getSession(username, "127.0.0.1", port)
+
     private fun saved(type: String) = fixture.publicHostKey(type).let { PinnedHostKey(it.first, it.second) }
 
     @Test
@@ -200,6 +203,131 @@ class HostKeyIntegrationTest {
             waitUntil(10_000, "the new connection of round $round in sshd's log") { fixture.tcpConnections() == seen + 1 }
         }
         assertEquals(1, fixture.acceptedHandshakes())
+    }
+
+    /** [pins] refuse the new key first, as in the app; then the user accepts it. */
+    private suspend fun acceptTheNewKey() {
+        assertFailsWith<HostKeyMismatchException> { connect() }
+        pins.trust(assertNotNull(pins.mismatch(id)))
+    }
+
+    @Test
+    fun acceptingANewKeyEndsEveryConnectionMadeUnderTheOldOne() = runBlocking {
+        val lost = java.util.concurrent.atomic.AtomicInteger()
+        val pool = ServerTransportPool(storage)
+        val old = List(3) { manager(pool).connect(fixture.server, onOutput = {}, onConnectionLost = { lost.incrementAndGet() }) } +
+            manager().connect(fixture.server, onOutput = {}, onConnectionLost = { lost.incrementAndGet() })
+        // the same machine under another entry: nobody accepted anything for that one
+        val other = manager().connect(fixture.server.copy(id = "other-entry"), onOutput = {}, onConnectionLost = {})
+        val helper = async(Dispatchers.IO) {
+            SshSessionHelper.withSession(fixture.server) { s -> val end = System.nanoTime() + 20_000_000_000; while (s.isConnected && System.nanoTime() < end) Thread.sleep(20); s.isConnected }
+        }
+        waitUntil(10_000, "the helper's connection") { fixture.acceptedHandshakes() == 4 }
+        fixture.replaceHostKey()
+        assertFailsWith<HostKeyMismatchException> { connect() }
+        assertTrue(old.all { it.isConnected }, "a refusal alone ends nothing")
+        pins.retry(id)
+        Thread.sleep(500)
+        assertTrue(old.all { it.isConnected }, "neither does keeping the saved key")
+        acceptTheNewKey()
+        com.clauderemote.connection.HostKeyLinks.awaitClosed(id)
+        assertEquals(emptyList(), old.filter { it.isConnected })
+        assertEquals(false, helper.await())
+        assertTrue(other.isConnected)
+        waitUntil(10_000, "every tab told of its loss") { lost.get() == 4 }
+        val fresh = manager(pool).connect(fixture.server, onOutput = {}, onConnectionLost = {})
+        assertEquals(saved("ed25519").fingerprint, com.clauderemote.connection.HostKeyLinks.fingerprintOf(fresh))
+        pins.trust(HostKeyMismatchException(id, "integration", "h:22", null, saved("ed25519")))
+        Thread.sleep(500)
+        assertTrue(fresh.isConnected, "what stands on the accepted key stays")
+        pool.teardownAll()
+    }
+
+    /** Closing runs in the background and may take a while; the pool must not hand the old transport out meanwhile. */
+    @Test
+    fun aTransportOfTheOldKeyTakesNobodyWhileItIsBeingClosed() = runBlocking {
+        val pool = ServerTransportPool(storage)
+        val old = manager(pool).connect(fixture.server, onOutput = {}, onConnectionLost = {})
+        fixture.replaceHostKey()
+        val pulse = assertNotNull(com.clauderemote.connection.LinkPulse.of(old))
+        val abort = pulse.abort
+        val gate = java.util.concurrent.CountDownLatch(1)
+        pulse.abort = { gate.await(20, java.util.concurrent.TimeUnit.SECONDS); abort() }
+        try {
+            acceptTheNewKey()
+            assertTrue(old.isConnected, "its close is held")
+            val fresh = manager(pool).connect(fixture.server, onOutput = {}, onConnectionLost = {})
+            assertEquals(saved("ed25519").fingerprint, com.clauderemote.connection.HostKeyLinks.fingerprintOf(fresh))
+        } finally {
+            gate.countDown()
+        }
+        com.clauderemote.connection.HostKeyLinks.awaitClosed(id)
+        assertEquals(false, old.isConnected)
+        pool.teardownAll()
+    }
+
+    /** The user decides while a handshake with the old key is past the check but not finished. */
+    @Test
+    fun aConnectionThatWasBeingMadeUnderTheOldKeyDoesNotComeUp() = runBlocking {
+        connect()
+        val foreign = PinnedHostKey.of(byteArrayOf(0, 0, 0, 11) + "ssh-ed25519".toByteArray() + byteArrayOf(1, 2, 3))
+        for (moment in listOf("SSH_MSG_NEWKEYS sent", "SSH_MSG_SERVICE_ACCEPT received")) {
+            pins.trust(HostKeyMismatchException(id, "integration", "h:22", null, saved("ed25519")))
+            val session = fixture.jschSession()
+            var decided = false
+            session.logger = object : com.jcraft.jsch.Logger {
+                override fun isEnabled(level: Int) = true
+                override fun log(level: Int, message: String?) {
+                    if (decided || message?.startsWith(moment) != true) return
+                    decided = true
+                    pins.trust(HostKeyMismatchException(id, "integration", "h:22", null, foreign))
+                }
+            }
+            assertFailsWith<com.jcraft.jsch.JSchException>(moment) { session.connectVerified(id, "integration", 15_000, pins) }
+            assertTrue(decided, moment)
+            assertEquals(false, session.isConnected, moment)
+        }
+    }
+
+    /** Accepted between the last look at the saved key and the answer: whoever accepts it must already find the connection. */
+    @Test
+    fun aKeyAcceptedDuringTheLastLookAtTheSavedOneEndsTheConnection() = runBlocking {
+        val session = fixture.jschSession()
+        val foreign = PinnedHostKey.of(byteArrayOf(0, 0, 0, 11) + "ssh-ed25519".toByteArray() + byteArrayOf(1, 2, 3))
+        lateinit var own: HostKeyPins
+        var decided = false
+        val kept = InMemoryKeyValueStore()
+        own = HostKeyPins(object : com.clauderemote.storage.KeyValueStore by kept {
+            override fun getString(key: String, default: String): String {
+                val then = kept.getString(key, default)
+                if (session.isConnected && !decided && then.isNotEmpty()) {
+                    decided = true
+                    own.trust(HostKeyMismatchException(id, "integration", "h:22", null, foreign))
+                }
+                return then
+            }
+        })
+        try { session.connectVerified(id, "integration", 15_000, own) } catch (_: com.jcraft.jsch.JSchException) {}
+        assertTrue(decided)
+        com.clauderemote.connection.HostKeyLinks.awaitClosed(id)
+        waitUntil(5_000, "the connection ended") { !session.isConnected }
+    }
+
+    /** The rule of the old input holds for this end as for any other: the new shell comes only once the old one's is sure. */
+    @Test
+    fun theNewShellTakesNoInputBeforeTheOldConnectionHasEnded() = runBlocking {
+        val pool = ServerTransportPool(storage, serverId = id)
+        val into = ServerTransportPool.Target("tab", "tmux-name")
+        val a = manager(pool)
+        val old = a.connect(fixture.server, onOutput = {}, onConnectionLost = {}, into = into)
+        fixture.replaceHostKey()
+        acceptTheNewKey()
+        a.announceEnd()
+        val new = manager(pool).connect(fixture.server, onOutput = {}, onConnectionLost = {}, into = into)
+        assertTrue(new.isConnected)
+        assertEquals(false, old.isConnected)
+        assertEquals(false, pool.oldInputPending(into))
+        pool.teardownAll()
     }
 
     /** The probe the desktop mosh runs before the system ssh: no credentials, the same check. */

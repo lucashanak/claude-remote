@@ -61,8 +61,9 @@ internal object FrameStats {
 
     private class Counting(val inner: org.jetbrains.skiko.SkikoRenderDelegate) : org.jetbrains.skiko.SkikoRenderDelegate {
         override fun onRender(canvas: org.jetbrains.skia.Canvas, width: Int, height: Int, nanoTime: Long) {
-            if (composeFrames.incrementAndGet() == 1L) onFirstFrame?.let { cb -> onFirstFrame = null; cb() }
-            inner.onRender(canvas, width, height, nanoTime)
+            inner.onRender(canvas, width, height, nanoTime) // first: a frame that fails has drawn nothing
+            composeFrames.incrementAndGet()
+            onFirstFrame?.let { cb -> onFirstFrame = null; cb() }
         }
     }
 
@@ -92,13 +93,14 @@ internal object FrameStats {
         val fields = holder.javaClass.declaredFields.filter {
             org.jetbrains.skiko.SkikoRenderDelegate::class.java.isAssignableFrom(it.type)
         }
-        if (fields.isEmpty()) return false
+        var counted = false
         for (f in fields) {
             f.isAccessible = true
             val inner = f.get(holder) as? org.jetbrains.skiko.SkikoRenderDelegate ?: continue
             if (inner !is Counting) f.set(holder, Counting(inner))
+            counted = true
         }
-        true
+        counted
     }.getOrDefault(false)
 
     /**

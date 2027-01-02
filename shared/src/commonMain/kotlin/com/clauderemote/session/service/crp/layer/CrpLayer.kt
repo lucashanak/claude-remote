@@ -9,6 +9,8 @@ import com.clauderemote.session.service.ExecUnavailable
 import com.clauderemote.session.service.ExecUnavailableReason
 import com.clauderemote.session.service.LinkState
 import com.clauderemote.session.service.TransportBusy
+import com.clauderemote.session.service.crp.carrier.DeviceIdentity
+import com.clauderemote.session.service.crp.pair.PairingRecord
 import com.clauderemote.session.service.crp.conn.CrpAttemptStore
 import com.clauderemote.session.service.crp.conn.CrpCause
 import com.clauderemote.session.service.crp.conn.CrpConnection
@@ -38,6 +40,14 @@ import com.clauderemote.session.service.term.CrdTerminals
 import com.clauderemote.session.service.crp.conn.CrpLink
 import com.clauderemote.session.service.crp.input.CrpInput
 import com.clauderemote.session.service.crp.input.InOutcome
+import com.clauderemote.session.service.crp.input.InputFence
+import com.clauderemote.session.service.crp.path.CrpPath
+import com.clauderemote.session.service.crp.path.NetPathControl
+import com.clauderemote.session.service.crp.path.NetPathState
+import com.clauderemote.session.service.crp.path.NetPathWhy
+import com.clauderemote.session.service.crp.path.PathCrpTransport
+import com.clauderemote.session.service.crp.path.PathPolicy
+import com.clauderemote.session.service.crp.path.pairing
 import com.clauderemote.session.service.crp.rpc.CrpRefusal
 import com.clauderemote.session.service.crp.rpc.CrpRemoteExec
 import com.clauderemote.session.service.crp.rpc.crpRefusal
@@ -57,7 +67,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -111,6 +126,19 @@ internal object CrpProcessState {
     }
 
     fun termOff(serverId: String, nowMs: Long): Boolean = (termOffUntil[serverId] ?: Long.MIN_VALUE) > nowMs
+
+    private val paths = ConcurrentHashMap<String, PathPolicy>()
+    private val windowBad = ConcurrentHashMap.newKeySet<String>()
+
+    /** The rules of the direct path of [serverId]; made only for a server that is asked about it. */
+    fun path(serverId: String, foreground: Boolean): PathPolicy = paths.computeIfAbsent(serverId) { PathPolicy(foreground) }
+
+    fun allPaths(): Collection<PathPolicy> = paths.values
+
+    /** A read of the JSch window failed for [serverId]: crd never goes over SSH there until the app restarts. */
+    fun markWindowBad(serverId: String) { windowBad += serverId }
+
+    fun windowBad(serverId: String): Boolean = serverId in windowBad
 
     fun policy(serverId: String): CrpRetryPolicy = policies.getOrPut(serverId) { CrpRetryPolicy() }
 
@@ -188,11 +216,17 @@ internal object CrpProcessState {
         policies.clear(); denied.clear(); off.clear(); parity.clear()
         flaps.clear(); streamsOffSet.clear(); keyStrikes.clear(); keysOff.clear()
         termLosses.clear(); termOffUntil.clear()
+        paths.clear(); windowBad.clear()
+        InputFence.resetForTest()
     }
 }
 
 /** What the platform hands the layer once it knows the install (B2a E4): until then CRP is Off. */
-internal class CrpAttach(val store: CrpAttemptStore, val installId: String, val clock: () -> Long, val app: String = "")
+internal class CrpAttach(
+    val store: CrpAttemptStore, val installId: String, val clock: () -> Long, val app: String = "",
+    /** The direct path; null = there is none, whatever the flags say. */
+    val net: CrpNet? = null,
+)
 
 /** The outcome of a tagged call offered to CRP: its result, or "take Stage A" with the reason (a log word). */
 internal sealed interface CrpRouted {
@@ -229,6 +263,9 @@ internal data class CrpStatus(
  *   the daemon's fault, not the transport's): meanwhile the server is `down` with `shim-held`, no attempt opens, no strike
  *   counts and the tagged calls take Stage A; once the lease went back the connection goes on as usual. Its [busy] =
  *   another channel of that transport pumps stdin / SFTP, or its Cloudflare queue holds more than [BUSY_QUEUE_BYTES] (E1d).
+ * - With `crd-net` on and a pairing saved, a [PathCrpTransport] stands in front of that transport and tries the direct path first
+ *   ([paths]); in every other case the connection gets the SSH transport itself. A direct connection starts, like any, with the first
+ *   tagged call, and the flags are in memory only: after a start of the app it takes one bootstrap over SSH.
  * - [close] (`releaseExecLayer`) stops every connection of this layer; nothing half-wired stays.
  */
 internal class CrpLayer(
@@ -250,10 +287,21 @@ internal class CrpLayer(
     /** The sources of the durable streams (K0.7); production: the factories of `crp/ev` and `crp/tx` (`null` = not in this build). */
     private val evFactory: (CrpStreamDeps) -> CrpEvSource? = ::newCrpEvSource,
     private val txFactory: (CrpStreamDeps) -> CrpTxSource? = ::newCrpTxSource,
+    /** Tests: the direct way to a paired server. */
+    private val carrierOf: (PairingRecord, DeviceIdentity) -> CrpTransport = PathCrpTransport::direct,
+    /** The tab of the tmux session `sid` on a server, null = not known: input is waited for by its tab too ([InputFence]). */
+    private val tabOf: (serverId: String, sid: String) -> String? = { _, _ -> null },
 ) : CrpStreamHost, CrpInput {
     companion object {
         /** E1d: a Cloudflare queue above this is "busy". */
         const val BUSY_QUEUE_BYTES = 64L * 1024
+
+        /** How often a connection that waits to move looks whether nothing hangs: at first, and after a while. */
+        const val MOVE_LOOK_MS = 250L
+        const val MOVE_LOOK_MAX_MS = 5_000L
+
+        /** How long it waits for a connection that is being made; later ones choose their path themselves. */
+        const val MOVE_UP_MS = 60_000L
     }
 
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[Job]))
@@ -265,14 +313,24 @@ internal class CrpLayer(
         lateinit var exec: CrpRemoteExec
         val jobs = ArrayList<Job>()
 
+        /** The direct path in front of SSH; null = the app has none. */
+        var net: PathCrpTransport? = null
+
+        /** Waits for a moment to move from SSH to the direct path ([NetPathControl.reconnect]). */
+        var move: Job? = null
+
         /** E1d: other channels' bytes in front of ours on the attempt's transport. */
         fun busy(): Boolean {
+            if (conn.direct) return false // nothing of the SSH transport is in front of it
             val s = lease?.takeIf { !it.isClosed }?.session ?: return false
             return TransportBusy.busy(s) || (queuedBytes(s) ?: 0) > BUSY_QUEUE_BYTES
         }
 
         /** P4 (dodatek B2a-2): a read of the window failed at run time — CRP is Off for this server, never a write without it. */
-        fun windowUnreadable() = windowOff(serverId)
+        fun windowUnreadable() {
+            CrpProcessState.markWindowBad(serverId)
+            if (!netWanted(serverId)) windowOff(serverId)
+        }
     }
 
     private val unknownTagLogged = ConcurrentHashMap.newKeySet<String>()
@@ -356,7 +414,7 @@ internal class CrpLayer(
             return false
         }
         if (CrpProcessState.offReason(serverId) != null) return false
-        if (!windowReadable()) {
+        if (!sshReadable(serverId) && !netWanted(serverId)) {
             windowOff(serverId)
             return false
         }
@@ -375,8 +433,133 @@ internal class CrpLayer(
 
     fun setForeground(foreground: Boolean) {
         fg = foreground
+        CrpProcessState.allPaths().forEach { it.foreground(foreground) }
         servers.values.forEach { it.conn.setForeground(foreground) }
         terms.values.forEach { it.foreground(foreground) }
+    }
+
+    // ---- the direct path ----
+
+    /** The window of an SSH channel can be read: only then does crd go over SSH. */
+    private fun sshReadable(serverId: String): Boolean = windowReadable() && !CrpProcessState.windowBad(serverId)
+
+    private fun netOn(serverId: String): Boolean = crdFlow(serverId)?.value?.crdNet == true
+
+    /** The direct path is switched on and there is or was a pairing. Reads the store, and that only with the flag on. */
+    private fun netWanted(serverId: String): Boolean = netOn(serverId) && attached?.net?.records?.known(serverId) == true
+
+    private fun pathOf(serverId: String): PathPolicy = CrpProcessState.path(serverId, fg)
+
+    /** The network under the connections is gone, and what ran directly with it: we end it, so nothing counts it as a fall. */
+    fun networkLost() = servers.values.forEach { it.net?.drop() }
+
+    /** Another network, or the same again. */
+    fun networkChanged() = CrpProcessState.allPaths().forEach { it.networkChanged() }
+
+    /** The connection of [serverId] is up and does not run over SSH. */
+    fun direct(serverId: String): Boolean = servers[serverId]?.conn?.let { it.state.value is CrpState.Up && it.direct } == true
+
+    /** The pairings, the device's key and the store under them; null before [attach]. Whoever pairs works with these, never with its own. */
+    val net: CrpNet? get() = attached?.net
+
+    /** The pairing with [serverId] that counts now and is switched on. Blocks. */
+    private fun pairedNow(serverId: String): PairingRecord? = net?.let { n ->
+        try { n.records.paired(serverId, n.keys.read())?.takeIf { it.on } } catch (_: Exception) { null }
+    }
+
+    /**
+     * SSH carries the connection of [srv] though the user has just paired: over to the direct path as soon as that one answers and nothing
+     * hangs here. In the background, and while a connection is being made, it waits. Ends without the direct path when that may not be tried
+     * (it rests after a failure, too many moves; the short pauses after the user's decision are waited for) or when no connection comes.
+     */
+    private suspend fun move(srv: Srv) {
+        val path = srv.net ?: return
+        val activity = { termsOf(srv.serverId).activity(srv.conn.link()?.inFlight() ?: 0) }
+        val policy = pathOf(srv.serverId)
+        var look = MOVE_LOOK_MS
+        while (true) {
+            val left = policy.left // before the look at the display: who leaves it behind that is waited for again
+            policy.changes.first { policy.shown }
+            kotlinx.coroutines.withTimeoutOrNull(MOVE_UP_MS) { srv.conn.state.first { it is CrpState.Up } } ?: return
+            if (srv.conn.direct || !netOn(srv.serverId)) return
+            val pairing = withContext(io) { pairedNow(srv.serverId)?.pairing()?.takeIf { it != net?.refused?.of(srv.serverId) } } ?: return
+            val ms = policy.wanted(pairing, now()) ?: if (policy.left != left) continue else return
+            if (ms == 0L && PathPolicy.quiet(activity(), now()) && path.probe(activity)) {
+                srv.conn.moved { path.waits && PathPolicy.quiet(activity(), now()) }
+            }
+            kotlinx.coroutines.delay(if (ms > 0) minOf(look, ms) else look)
+            look = minOf(look * 3 / 2, MOVE_LOOK_MAX_MS)
+        }
+    }
+
+    val paths: NetPathControl = object : NetPathControl {
+        private val states = ConcurrentHashMap<String, StateFlow<NetPathState>>()
+
+        override fun state(serverId: String): StateFlow<NetPathState> = states.computeIfAbsent(serverId) {
+            val flow = MutableStateFlow(NetPathState(null, NetPathWhy.NONE, wallClock()))
+            scope.launch(io) { follow(serverId, flow) }
+            flow.asStateFlow()
+        }
+
+        /** Looks again after everything that may change the answer, and when a rest is over. */
+        private suspend fun follow(serverId: String, flow: MutableStateFlow<NetPathState>) {
+            val changes = combine(pathOf(serverId).changes, _statuses, crdFlow(serverId) ?: MutableStateFlow(null)) { n, all, e -> Triple(n, all[serverId], e?.crdNet) }
+            changes.collectLatest {
+                while (true) {
+                    val (state, ms) = look(serverId)
+                    flow.update { if (it.path == state.path && it.why == state.why) it else state }
+                    if (ms == null || ms == 0L) break
+                    kotlinx.coroutines.delay(ms)
+                }
+            }
+        }
+
+        private fun look(serverId: String): Pair<NetPathState, Long?> {
+            val up = servers[serverId]?.conn?.takeIf { it.state.value is CrpState.Up }
+            val path = up?.let { if (it.direct) CrpPath.DIRECT else CrpPath.SSH }
+            var ms: Long? = null
+            val why = when {
+                !netOn(serverId) -> NetPathWhy.FLAG_OFF
+                path == CrpPath.DIRECT -> NetPathWhy.DIRECT
+                else -> {
+                    val pairing = pairedNow(serverId)?.pairing()
+                    if (pairing == null) NetPathWhy.NOT_PAIRED
+                    else if (net?.refused?.of(serverId) == pairing) NetPathWhy.OTHER_KEY
+                    else pathOf(serverId).let { ms = it.waitMs(pairing, now()); it.why(pairing, now()) }
+                        .let { if (it == NetPathWhy.NONE && path != null) NetPathWhy.WAITS else it } // SSH has carried it since before there was a choice
+                }
+            }
+            return NetPathState(path, why, wallClock()) to ms
+        }
+
+        override suspend fun recheck(serverId: String, denied: Boolean) = withContext(io) {
+            val path = servers[serverId]?.net
+            val record = pairedNow(serverId)
+            if (denied) path?.endDirect(record?.pairing()) ?: pathOf(serverId).denied(record?.pairing(), now())
+            else record?.let { pathOf(serverId).addressed(it.addr) }
+            path?.recheck()
+            pathOf(serverId).poke()
+        }
+
+        override suspend fun reconnect(serverId: String) = withContext(io) {
+            val net = net ?: return@withContext // nothing runs yet, and what will asks for the name itself
+            val srv = servers[serverId] ?: return@withContext
+            srv.conn.renamed(net.records.dev(serverId))
+            synchronized(srv) { if (srv.move?.isActive != true) srv.move = scope.launch { move(srv) } }
+        }
+
+        override suspend fun userDecided(serverId: String) = withContext(io) {
+            val net = checkNotNull(net) { "not attached: the decision cannot be saved" }
+            net.refused.set(serverId, null)
+            pathOf(serverId).userDecided(now())
+        }
+    }
+
+    /** The transport of the next attempt: without the flag or a pairing the one over SSH itself, as if there were no other. */
+    private fun transportFor(srv: Srv, ssh: CrpTransport): CrpTransport {
+        val path = srv.net?.takeIf { netWanted(srv.serverId) }
+        if (path == null && !sshReadable(srv.serverId)) windowOff(srv.serverId)
+        return path ?: ssh
     }
 
     /** The next bootstrap or install ran: a connection parked on `absent`/`version`/`off` tries again. */
@@ -403,7 +586,12 @@ internal class CrpLayer(
         val clock = attached?.clock ?: return InOutcome.NotHanded
         val t0 = clock()
         val len = blob.size
+        // a new connection is of the same name, another name waits this out ([CrpConnection.awaitOldInput]): the daemon has ended this one,
+        // and looks at the screen before it types what it had begun
+        val replaced = { servers[serverId]?.conn?.link()?.let { it !== link } == true }
+        val fence = InputFence.sent(serverId, sid, link.dev, ttlMs + InputFence.IN_WRITE_MS, tabOf(serverId, sid), replaced) { link.isEnded }
         val result = link.input(sid, blob, ttlMs)
+        if (result !is InOutcome.Unknown) fence.settled()
         log("CRP $serverId in sid=${CrpLog.word(sid)} len=$len result=${CrpLog.word(result.word)} ms=${clock() - t0}")
         return result
     }
@@ -439,7 +627,7 @@ internal class CrpLayer(
 
         override fun attach(
             serverId: String, sid: String, marker: String, cols: Int, rows: Int, quiet: Boolean, sink: CrdTermSink,
-        ): CrdTermLink = termsOf(serverId).attach(sid, marker, cols, rows, quiet, sink)
+        ): CrdTermLink = termsOf(serverId).attach(sid, marker, cols, rows, quiet, sink, tabOf(serverId, sid))
     }
 
     /** The status of [serverId] for Settings. */
@@ -482,7 +670,7 @@ internal class CrpLayer(
         if (isCmd && !cmdOn(serverId)) return CrpRouted.StageA("cmd-off")
         CrpProcessState.offReason(serverId)?.let { return CrpRouted.StageA("off") }
         if (parityOff(serverId, tag)) return CrpRouted.StageA("parity")
-        if (!windowReadable()) {
+        if (!sshReadable(serverId) && !netWanted(serverId)) {
             windowOff(serverId)
             return CrpRouted.StageA("off")
         }
@@ -576,6 +764,11 @@ internal class CrpLayer(
             transportGone = { l -> !l.session.isConnected || manager.generation(serverId) != l.gen },
             hold = holdOf(serverId),
         )
+        val net = a.net
+        if (net != null) srv.net = PathCrpTransport(
+            serverId, net.records, net.keys::read, transport, pathOf(serverId), net.refused, clock = a.clock, log = log,
+            enabled = { netOn(serverId) }, sshAllowed = { sshReadable(serverId) }, carrier = carrierOf, io = io,
+        )
         srv.conn = CrpConnection(
             serverId = serverId,
             transport = transport,
@@ -586,7 +779,14 @@ internal class CrpLayer(
             io = io,
             clock = a.clock,
             log = log,
-            awaitTransport = { manager.state(serverId).first { it is LinkState.Up } },
+            pick = { transportFor(srv, transport) },
+            choices = net?.let { pathOf(serverId).changes },
+            devNow = { withContext(io) { net?.records?.dev(serverId) } ?: CrpIds.dev(a.installId) },
+            oldInputMs = { dev -> InputFence.leftOfOthersMs(serverId, dev) },
+            awaitTransport = {
+                if (!sshReadable(serverId)) kotlinx.coroutines.awaitCancellation() // only the direct path is left, and its wait ends by itself
+                manager.state(serverId).first { it is LinkState.Up }
+            },
             onChannelTrouble = { writeStall ->
                 // E3: a stalled write ends only with its transport; silence closes this attempt's channel only
                 if (writeStall) srv.lease?.let { manager.closeStuck(serverId, it.gen) }
@@ -631,6 +831,12 @@ internal class CrpLayer(
         crdFlow(serverId)?.let { flow ->
             srv.jobs += scope.launch { flow.first { !it.crd }; stopServer(serverId, "flag-off") }
             srv.jobs += scope.launch { flow.collect { termsOf(serverId).switched(it.crdTerm) } }
+            if (net != null) srv.jobs += scope.launch {
+                flow.map { it.crdNet }.distinctUntilChanged().drop(1).collect {
+                    srv.net?.recheck() // off: a direct connection ends and comes back over SSH
+                    pathOf(serverId).poke()
+                }
+            }
         }
         srv.jobs += scope.launch { manager.state(serverId).collect { termsOf(serverId).transport(it is LinkState.Up) } }
         srv.conn.start()
@@ -640,6 +846,7 @@ internal class CrpLayer(
     private fun stopServer(serverId: String, reason: String) {
         val srv = synchronized(this) { servers.remove(serverId) } ?: return
         srv.conn.stop(reason)
+        synchronized(srv) { srv.move?.cancel() }
         srv.jobs.forEach { it.cancel() }
         publish(serverId)
     }

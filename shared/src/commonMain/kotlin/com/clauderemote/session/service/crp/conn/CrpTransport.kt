@@ -62,6 +62,15 @@ internal interface CrpPipe {
     fun exitStatus(): Int?
 
     /**
+     * This pipe does not run over SSH. Whatever ends it speaks only against this way there: it is no strike, no flap and no loss
+     * of a terminal, and [CrpTransport.ended] sees to the next attempt taking another way.
+     */
+    val direct: Boolean get() = false
+
+    /** The name the other side knows this device by on this pipe; null = the one it goes by over SSH. */
+    val dev: String? get() = null
+
+    /**
      * Close the pipe; a pending [read] then returns null (or throws), a pending [write] returns or throws. Idempotent.
      *
      * The connection calls it detached and never waits for it (dodatek 3 P13, VA-1): a JSch `Channel.close()` sends
@@ -85,10 +94,22 @@ internal fun interface CrpTransport {
      */
     suspend fun awaitReleased(onHeld: () -> Unit) {}
 
+    /** Suspends until [open] has something to open. [ssh] waits for what an SSH channel needs ([awaitReleased], the transport up). */
+    suspend fun awaitReady(ssh: suspend () -> Unit) = ssh()
+
+    /** A word for the log naming the way of the last [open]; null = there is only one. */
+    val way: String? get() = null
+
     /**
      * Suspends until the transport of the last opened channel is gone and another one is there to open on. [awaitUp]
      * suspends until the server's transport says it is up. Returns at most once per transport something was opened on, so
      * whoever cuts its backoff short by it makes one attempt per new transport. Default: never.
      */
     suspend fun awaitReplaced(awaitUp: suspend () -> Unit) { awaitCancellation() }
+
+    /**
+     * The attempt on the pipe [open] returned last is over, for [cause] ([CrpCause.IDLE] = stopped by us). Called once per
+     * attempt that had a pipe, before that pipe is closed; must not block. Default: nothing.
+     */
+    fun ended(cause: CrpCause) {}
 }

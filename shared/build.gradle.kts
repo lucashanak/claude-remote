@@ -133,6 +133,13 @@ tasks.named<Test>("desktopTest") {
 }
 // end crp golden (B2 P)
 
+// protocol/crp/net/: the vectors the network carrier shares with crd's listener; read by its tests, so an input as well.
+tasks.withType<Test>().matching { it.name == "desktopTest" || it.name == "integrationTest" }.configureEach {
+    inputs.dir(rootProject.layout.projectDirectory.dir("protocol/crp/net"))
+        .withPropertyName("crpNetVectors")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+}
+
 // ScreenGalleryTest draws the app's screens into CR_SHOTS (skipped without it). Read through the providers API, like
 // CRD_BIN of integrationTest below: the configuration cache would otherwise hand the tests the environment it was stored with.
 tasks.named<Test>("desktopTest") {
@@ -304,7 +311,8 @@ val integrationTest by tasks.registering(Test::class) {
     // hands its JVM is the one stored with the cache entry, so a CRD_BIN set (or changed) after that never reached the
     // tests; read this way, a changed value invalidates the entry and the JVM gets exactly this run's value (or none).
     // CRD_OLD_BIN (optional, never in CI): an older crd, for the tests of a daemon without `in.once` (0.2.x), `term.pty` (0.3.0) or `rpc.cmd` (0.4.0).
-    for (name in listOf("CRD_BIN", "CRD_OLD_BIN", "CI")) {
+    // NETPEER_BIN: crd's network entry with a talker behind it (crd/internal/netin/netpeer), for the NetCarrier classes.
+    for (name in listOf("CRD_BIN", "CRD_OLD_BIN", "NETPEER_BIN", "CI")) {
         val value = providers.environmentVariable(name).orNull
         if (value != null) environment(name, value) else environment.remove(name)
     }
@@ -321,7 +329,7 @@ val integrationTest by tasks.registering(Test::class) {
     //   A pattern `*Name` matches the class, not its nested classes (`Name$Inner` stays in the job `integration`). The list
     //   and this block are pinned word for word in scripts/ci/test-tests-gate.sh, which also checks that each pattern
     //   names exactly one file `<Name>.kt` under src/desktopIntegrationTest.
-    val crdHeavy = listOf("*CmdCrdIntegrationTest", "*CrdEvIntegrationTest", "*InputCrdIntegrationTest", "*StartCrdIntegrationTest", "*TermCrdIntegrationTest", "*TxCrdIntegrationTest", "*TxHandoverIntegrationTest")
+    val crdHeavy = listOf("*CmdCrdIntegrationTest", "*CrdEvIntegrationTest", "*CrdNetPathIntegrationTest", "*InputCrdIntegrationTest", "*PathCrdIntegrationTest", "*StartCrdIntegrationTest", "*TermCrdIntegrationTest", "*TxCrdIntegrationTest", "*TxHandoverIntegrationTest")
     if (providers.gradleProperty("crBurst").orNull != "true") filter.excludeTestsMatching("*TxBurstMeasureTest")
     when (val heavy = providers.gradleProperty("crItHeavy").orNull) {
         null, "true" -> {}
@@ -396,7 +404,8 @@ val integrationTest by tasks.registering(Test::class) {
 // Each map is balanced apart: desktopTest, the job integration, the job integration-crd.
 val testSeconds = listOf(mapOf(
     // desktopTest
-    "DialogScriptShellTest" to 150, "OwnerDialogShellTest" to 107, "ChatHistoryViewTest" to 64,
+    "DialogScriptShellTest" to 150, "OwnerDialogShellTest" to 107, "OldInputBannerTest" to 67, "ChatHistoryViewTest" to 64, "NetDevicesScreenTest" to 55,
+    "OldInputTest" to 44, "SingleInstanceTest" to 42,
     "CrdTabWiringTest" to 46, "FallbackSettleWaitTest" to 43, "ReconnectLivenessTest" to 41,
     "ReplyServerCommandTest" to 39, "HookStateNotifyTest" to 34, "TxHandoverTest" to 34, "BackgroundParkTest" to 33,
     "TerminalScreenDialogTest" to 28, "EventSinkSeamTest" to 25, "TranscriptViewTest" to 23,
@@ -417,13 +426,14 @@ val testSeconds = listOf(mapOf(
     "RestoreScriptIntegrationTest" to 83, "CrdNewTransportIntegrationTest" to 34, "CrdIntegrationTest" to 81, "HasSessionNoServerIntegrationTest" to 76,
     "ExecWiringIntegrationTest" to 59, "SessionOpsIntegrationTest" to 53, "RenameDriftIntegrationTest" to 50,
     "HookScriptIntegrationTest" to 38, "ExecRoutingIntegrationTest" to 32, "ReconnectLivenessIntegrationTest" to 31,
-    "CrdFixtureSelfTest" to 29, "PoolV2IntegrationTest" to 28, "DriftPrefixesIntegrationTest" to 24,
+    "CrdFixtureSelfTest" to 29, "NetCarrierWsIntegrationTest" to 130, "NetCarrierTcpIntegrationTest" to 24, "PoolV2IntegrationTest" to 28, "DriftPrefixesIntegrationTest" to 24,
     "DriftV22IntegrationTest" to 21, "CrdRetryNowIntegrationTest" to 17, "StreamdCharacterizationIntegrationTest" to 10,
     "LazyAttachIntegrationTest" to 9, "FreshLaunchIntegrationTest" to 8,
+    "NetAdminLockIntegrationTest" to 63, "NetAdminIntegrationTest" to 39, "NetPairingIntegrationTest" to 67, "NetPairingWholeAppIntegrationTest" to 26,
 ), mapOf(
     // integrationTest -PcrItHeavy=only, measured on GHA with crd 0.5.0 (run 52498814761); a class without a file takes no
     // room in the balance.
-    "TermCrdIntegrationTest" to 655, "CmdCrdIntegrationTest" to 394, "StartCrdIntegrationTest" to 127,
+    "TermCrdIntegrationTest" to 655, "CrdNetPathIntegrationTest" to 612, "CmdCrdIntegrationTest" to 394, "PathCrdIntegrationTest" to 180, "StartCrdIntegrationTest" to 127,
     "InputCrdIntegrationTest" to 104, "CrdEvIntegrationTest" to 95, "TxCrdIntegrationTest" to 79,
     "TxHandoverIntegrationTest" to 74,
 ).filterKeys { file("src/desktopIntegrationTest/kotlin/com/clauderemote/integration/$it.kt").exists() })

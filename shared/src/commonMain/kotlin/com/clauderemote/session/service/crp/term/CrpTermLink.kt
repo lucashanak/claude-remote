@@ -6,6 +6,7 @@ import com.clauderemote.session.service.crp.codec.CrpTermPty
 import com.clauderemote.session.service.crp.codec.CrpTermPty.Resume
 import com.clauderemote.session.service.crp.codec.CrpType
 import com.clauderemote.session.service.crp.conn.CrpLog
+import com.clauderemote.session.service.crp.input.InputFence
 import com.clauderemote.session.service.term.CrdTabs
 import com.clauderemote.session.service.term.CrdTermGen
 import com.clauderemote.session.service.term.CrdTermLink
@@ -50,6 +51,7 @@ internal class CrpTermLink(
     rows: Int,
     private var quiet: Boolean,
     private val sink: CrdTermSink,
+    private val tab: String? = null,
 ) : CrdTermLink {
     companion object {
         const val QUIET_MS = 1_000L
@@ -59,6 +61,9 @@ internal class CrpTermLink(
         const val HEALING_MS = 10_000L
         const val RETRY_MS = 1_000L
         const val LEAVE_MS = 1_000L
+
+        /** How long after it was sent input may still be written ([InputFence]). */
+        const val FENCE_MS = CrpTermPty.EXP_MS + InputFence.KEY_WRITE_MS
 
         /** Of the first key typed before the image; and how much may wait with it. */
         const val HOLD_MS = 2_000L
@@ -95,7 +100,7 @@ internal class CrpTermLink(
     }
 
     /** A TIN without an answer. [told] = the user knows already that it may be lost. [lost]: of its keys, as in [CrpTermRun]. */
-    private class Sent(val n: Long, val kind: TermKind, val keys: Int, val blob: ByteArray, val at: Long, val lost: List<() -> Unit>, val see: CrpSee?, var told: Boolean = false)
+    private class Sent(val n: Long, val kind: TermKind, val keys: Int, val blob: ByteArray, val at: Long, val lost: List<() -> Unit>, val see: CrpSee?, val fence: InputFence.Token, var told: Boolean = false)
 
     /** Output with the emulator. */
     private class Piece(val o: Long, var done: Boolean = false, var answered: Boolean = false)
@@ -143,6 +148,9 @@ internal class CrpTermLink(
 
         fun hear(now: Long) { heard = now; pingT = null; ponged = false }
         fun untold() = sent.filter { it.kind.typed && !it.told }
+
+        /** An answer may still settle something, of the mouse and the emulator's replies too: until then whoever types next waits for it. */
+        fun owes(now: Long) = sent.any { now < it.at + FENCE_MS }
         fun due(s: Sent) = (if (s.kind == TermKind.PASTE) pieceAt else s.at) + ANSWER_MS
     }
 
@@ -158,7 +166,7 @@ internal class CrpTermLink(
     private var cols = cols.coerceIn(20, 500)
     private var rows = rows.coerceIn(5, 300)
     private var gen: Gen? = null
-    private val old = ArrayList<Gen>() // ended, but some of their keys have no answer yet
+    private val old = ArrayList<Gen>() // ended, but some of their input has no answer yet
     private val keys = CrpTermKeys()
     private val callers = ArrayList<() -> Unit>() // the `lost` of the calls whose bytes are still in [keys]
     private val pending = ArrayDeque<CrpTermRun>()
@@ -187,6 +195,12 @@ internal class CrpTermLink(
     val watched: Boolean get() = onDisplay && state != TermPhase.DEAD
     override val leaving: Boolean get() = leaveAt != null
     val gone: Boolean get() = state == TermPhase.DEAD && old.isEmpty()
+
+    /** For [CrpTermServer.activity]. */
+    val unanswered: Boolean get() = (old + listOfNotNull(gen)).any { it.sent.isNotEmpty() }
+    val keysWait: Boolean get() = pending.isNotEmpty() || early.isNotEmpty() || keys.deadline() != null
+    val dialog: Boolean get() = onDisplay && gen?.shown?.saw != null
+    val typedAt: Long? get() = lastKeyAt.takeIf { it > Long.MIN_VALUE / 2 }
 
     /** The phase the tab sees. */
     private val stands: TermPhase
@@ -428,9 +442,10 @@ internal class CrpTermLink(
         val answered = ArrayList<Sent>()
         while (g.sent.isNotEmpty() && g.sent.first().n <= got.last()) {
             val s = g.sent.removeFirst()
+            if (st == CrpTermPty.APPLIED || st == CrpTermPty.REFUSED) s.fence.settled()
             if (s.kind.typed && !s.told) answered += s
         }
-        if (g !== gen && g.untold().isEmpty()) old.remove(g)
+        if (g !== gen && !g.owes(server.now())) old.remove(g)
         if (code == CrpTermPty.SEEN) {
             val s = answered.lastOrNull()
             // not when the display has changed under the key, nor for one that was on its way when the refusal before it came
@@ -711,7 +726,7 @@ internal class CrpTermLink(
         val live = !g.rules.ended
         g.rules.end()
         if (live && !server.unqueue(g.sub)) server.queue(CrpTermOut(CrpType.UNSUB, header(g) { put("st", CrpTermPty.FEAT) }))
-        if (g.untold().isNotEmpty()) old += g
+        if (g.owes(server.now())) old += g
     }
 
     private fun renewGen() {
@@ -807,7 +822,7 @@ internal class CrpTermLink(
         val n = g.rules.n + 1
         val exp = (server.link?.daemonTime() ?: 0) - (now - at) + CrpTermPty.EXP_MS
         g.rules.sent(n, kind, more)
-        g.sent += Sent(n, kind, keys, blob, now, lost, see)
+        g.sent += Sent(n, kind, keys, blob, now, lost, see, server.fence(sid, tab))
         return CrpTermOut(CrpType.TIN, header(g) { put("n", n); put("k", kind.wire); put("exp", exp); if (more) put("more", true); see?.let { put("see", it.see); it.saw?.let { rows -> put("saw", rows) }; it.sum?.let { sum -> put("sum", sum) } } }, blob)
     }
 
@@ -820,11 +835,12 @@ internal class CrpTermLink(
             if (g.untold().none { now >= g.due(it) }) continue
             uncertain(g.untold(), atLeast = 1)
             g.sent.forEach { it.told = true }
-            if (g !== gen) { old.remove(g); continue }
+            if (g !== gen) continue
             notSent(purge(keep = true).first, "E_TERM_HALT", true)
             stuck = true
             server.log("halt code=no-answer")
         }
+        old.removeAll { !it.owes(now) }
         val late = pending.indexOfFirst { it.kind == TermKind.KEYS && now - it.at >= CrpTermPty.EXP_MS }
         if (late >= 0) {
             val gone = pending.drop(late).filterNot { it.ctrlC && now - it.at < CrpTermPty.EXP_MS }
@@ -855,6 +871,7 @@ internal class CrpTermLink(
     fun deadline(): Long = listOfNotNull(
         keys.deadline(),
         (old + listOfNotNull(gen)).flatMap { g -> g.untold().map(g::due) }.minOrNull(),
+        old.flatMap { it.sent }.maxOfOrNull { it.at + FENCE_MS },
         pending.firstOrNull { it.kind == TermKind.KEYS }?.let { it.at + CrpTermPty.EXP_MS },
         early.firstOrNull()?.let { it.at + HOLD_MS },
         gen?.let { g ->

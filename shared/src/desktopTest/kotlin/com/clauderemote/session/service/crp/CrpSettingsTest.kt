@@ -47,7 +47,7 @@ class CrpSettingsTest {
 
     @Test fun theSectionGetsTheLayerAndShowsItsLine() {
         val app = File("src/commonMain/kotlin/com/clauderemote/ui/App.kt").readText()
-        assertTrue("CrdServersBlock(serverList.map { it.id to it.name }, crdInstall, appSettings, sessionOrchestrator.connectionRegistry.crp)" in app)
+        assertTrue("CrdServersBlock(serverList.map { it.id to it.name }, crdInstall, appSettings, sessionOrchestrator.connectionRegistry.crp, " in app)
         assertTrue("CrpUi.statusText(layer.status(id))" in settings)
         assertTrue("onCheckedChange = { v -> settings.setCommCrd(id, v); crdOn = settings.commCrdServers }" in settings,
             "the switch writes CommFlags (setCommCrd publishes): the layer's flag watcher stops the server at once")

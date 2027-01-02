@@ -136,6 +136,22 @@ internal class CrpRetryPolicy(
         return Decision.Retry(if (atCap(now, terminal)) maxOf(base, capDelayMs) else base)
     }
 
+    /**
+     * The same after a connection that did not run over SSH ([CrpPipe.direct]). It says nothing about crd over SSH, so nothing is
+     * counted: no strike, no supersede, no attempt towards a cap, no step of the backoff, and it never switches crd off. The way it
+     * came by rests ([CrpTransport.ended]), so the next attempt is soon and goes over SSH. Only what the daemon says about itself
+     * holds for both: `off`, and a shutdown.
+     */
+    @Synchronized fun decideDirect(cause: CrpCause, retryMs: Long?, now: Long, foreground: Boolean, upMs: Long = 0, terminal: Boolean = false): Decision {
+        if (cause == CrpCause.OFF || cause == CrpCause.SHUTDOWN || cause == CrpCause.GAP) return decide(cause, retryMs, now, foreground, upMs, terminal)
+        onUpLasted(upMs)
+        return when {
+            cause == CrpCause.SUPERSEDED -> Decision.Retry(supersedeQuietMs)
+            terminal -> Decision.Retry(random.nextLong(0, termSteps[0] + 1), quick = true)
+            else -> Decision.Retry(if (foreground) fgSteps[0] else bgFirstMs)
+        }
+    }
+
     private fun atCap(now: Long, terminal: Boolean): Boolean {
         trim(attempts, now)
         trim(termAttempts, now)

@@ -242,6 +242,8 @@ private object TerminalScroll {
 }
 
 fun main() {
+    // First of all: a second start shows the first one's window and ends here, before it reads or writes anything.
+    com.clauderemote.desktop.SingleInstance.claimOrExit()
     // Before anything touches AWT: the window system (native Wayland or not) is fixed when AWT starts.
     NativeWayland.decide()
     MacMetal.decide()
@@ -525,6 +527,12 @@ private fun runApp() = application {
             "os=${System.getProperty("os.name")} ${System.getProperty("os.version")} " +
             "java=${System.getProperty("java.runtime.version")}"
     )
+    LaunchedEffect(Unit) {
+        com.clauderemote.desktop.SingleInstance.note?.let { FileLogger.warn("Desktop", "single instance: $it") }
+        if (com.clauderemote.desktop.SingleInstance.unguarded) {
+            sendDesktopNotification("Claude Remote", "Do not start Claude Remote twice: it cannot lock ~/.claude-remote/desktop, and two of them overwrite each other's settings.")
+        }
+    }
     NativeWayland.log()
     MacMetal.log()
     MacMetal.pipeline()?.let { com.clauderemote.ui.DesktopRuntime.windowSystem = "Java2D $it" }
@@ -594,6 +602,25 @@ private fun runApp() = application {
             windowFocused = window.isFocused
             onDispose { window.removeWindowFocusListener(listener) }
         }
+        // A second start of the app shows this window; while closing it waits for the end of this process instead. A window that
+        // has not drawn is not shown (NativeWayland.firstFrame); one that only had nothing to draw does so after the repaint.
+        DisposableEffect(window) {
+            com.clauderemote.desktop.SingleInstance.onShow = { raise ->
+                val shown = !exiting && NativeWayland.firstFrame.shown
+                if (shown && raise) {
+                    FileLogger.log("Desktop", "a second start: showing this window")
+                    windowState.isMinimized = false
+                    com.clauderemote.desktop.bringToFront(window) {
+                        sendDesktopNotification("Claude Remote", "Claude Remote is already running.") {
+                            javax.swing.SwingUtilities.invokeLater { window.toFront() }
+                        }
+                    }
+                }
+                if (!shown) window.repaint()
+                shown
+            }
+            onDispose { com.clauderemote.desktop.SingleInstance.onShow = null }
+        }
         // Idle frame counter (FrameStats): skiko's render delegate exists once the window is composed; retry briefly.
         LaunchedEffect(window) {
             FrameStats.onFirstFrame = { NativeWayland.confirmStarted() }
@@ -603,6 +630,7 @@ private fun runApp() = application {
             }
             // Native Wayland stays unconfirmed then: the next start of this version goes the safe way, X11 (XWayland).
             FileLogger.log("FrameStats", "skiko layer not found — compose frames not counted")
+            NativeWayland.firstFrame.cannotTell()
         }
         // A minimized window shows nothing: the terminal's 50 Hz repaint timer rests until it comes back.
         LaunchedEffect(windowState.isMinimized) {

@@ -1104,7 +1104,7 @@ val (index, count) = m.destructured.let { (i, n) -> i.toInt() to n.toInt() }
 if (index > count) throw GradleException("-PtestShard=$shard: part $index of $count")
 tasks.withType<Test>().configureEach { exclude(TestShard(index, count, testSeconds)) }
 }""".split("\n")
-BLOCK = ['val crdHeavy = listOf("*CmdCrdIntegrationTest", "*CrdEvIntegrationTest", "*InputCrdIntegrationTest", "*StartCrdIntegrationTest", "*TermCrdIntegrationTest", "*TxCrdIntegrationTest", "*TxHandoverIntegrationTest")',
+BLOCK = ['val crdHeavy = listOf("*CmdCrdIntegrationTest", "*CrdEvIntegrationTest", "*CrdNetPathIntegrationTest", "*InputCrdIntegrationTest", "*PathCrdIntegrationTest", "*StartCrdIntegrationTest", "*TermCrdIntegrationTest", "*TxCrdIntegrationTest", "*TxHandoverIntegrationTest")',
          'if (providers.gradleProperty("crBurst").orNull != "true") filter.excludeTestsMatching("*TxBurstMeasureTest")',
          'when (val heavy = providers.gradleProperty("crItHeavy").orNull) {',
          'null, "true" -> {}',
@@ -1199,11 +1199,11 @@ case "$r" in OK) n=crd_heavy_classes ;; PENDING) n="crd_heavy_classes pending (k
 out="$r"; check "$n" "$bad" "$r"
 # The two checks above against fixtures (the real tree is pending until round 2): file sets and mutated filters.
 fx() { rm -rf "${TMP:?}/fx"; mkdir -p "$TMP/fx/a/b"; local f; for f in "$@"; do : > "$TMP/fx/$f"; done; }
-H="CmdCrdIntegrationTest.kt CrdEvIntegrationTest.kt a/InputCrdIntegrationTest.kt a/StartCrdIntegrationTest.kt a/TermCrdIntegrationTest.kt a/TxCrdIntegrationTest.kt a/b/TxHandoverIntegrationTest.kt"
+H="CmdCrdIntegrationTest.kt CrdEvIntegrationTest.kt CrdNetPathIntegrationTest.kt a/InputCrdIntegrationTest.kt a/PathCrdIntegrationTest.kt a/StartCrdIntegrationTest.kt a/TermCrdIntegrationTest.kt a/TxCrdIntegrationTest.kt a/b/TxHandoverIntegrationTest.kt"
 for c in "PENDING|" "PENDING|CrdIntegrationTest.kt a/CrdFixture.kt" "OK|$H" "OK|$H CrdIntegrationTest.kt" \
-    "FAIL|CrdEvIntegrationTest.kt" "FAIL|CmdCrdIntegrationTest.kt CrdEvIntegrationTest.kt InputCrdIntegrationTest.kt StartCrdIntegrationTest.kt TermCrdIntegrationTest.kt TxCrdIntegrationTest.kt TxHandoverIntegrationTests.kt" \
+    "FAIL|CrdEvIntegrationTest.kt" "FAIL|CmdCrdIntegrationTest.kt CrdEvIntegrationTest.kt CrdNetPathIntegrationTest.kt InputCrdIntegrationTest.kt PathCrdIntegrationTest.kt StartCrdIntegrationTest.kt TermCrdIntegrationTest.kt TxCrdIntegrationTest.kt TxHandoverIntegrationTests.kt" \
     "FAIL|$H FooTxCrdIntegrationTest.kt" "FAIL|$H a/CrdEvIntegrationTest.kt" "FAIL|TxHandoverIntegrationTestX.kt FooCrdEvIntegrationTest.kt" \
-    "FAIL|CmdCrdIntegrationTest.kt CrdEvIntegrationTest.kt InputCrdIntegrationTest.kt StartCrdIntegrationTest.kt TermCrdIntegrationTest.kt TxCrdIntegrationTest.kt FooTxHandoverIntegrationTest.kt"; do
+    "FAIL|CmdCrdIntegrationTest.kt CrdEvIntegrationTest.kt CrdNetPathIntegrationTest.kt InputCrdIntegrationTest.kt PathCrdIntegrationTest.kt StartCrdIntegrationTest.kt TermCrdIntegrationTest.kt TxCrdIntegrationTest.kt FooTxHandoverIntegrationTest.kt"; do
   want=${c%%|*}; fx ${c#*|}
   r=$(crd_heavy_classes "$SHARED_BUILD" "$TMP/fx"); bad=0
   case "$want" in FAIL) case "$r" in OK|PENDING) bad=1 ;; esac ;; *) [ "$r" = "$want" ] || bad=1 ;; esac
