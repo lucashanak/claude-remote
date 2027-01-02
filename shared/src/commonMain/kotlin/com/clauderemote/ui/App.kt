@@ -1071,6 +1071,8 @@ fun App(
             if (tabManager.getTab(id) == null) return@takeEach
             switchActiveSession(id)
             currentScreen = Screen.TERMINAL
+            // also for the session on the screen already, which is no switch
+            giveKeys(true)
             onSessionShown?.invoke(id)
         }
     }
@@ -2024,7 +2026,9 @@ fun App(
                         loginExpiry = activeTabId?.let { loginExpiryWarnings[it] },
                         hardwareKeyboard = hardwareKeyboard,
                         externalShortcuts = shortcutsOfBoth,
-                        onFocusTerminal = onFocusTerminal,
+                        // the session focused without a click (a shortcut, a palette left): the keys are its
+                        onFocusTerminal = onFocusTerminal?.let { f -> { giveKeys(ask = false); f() } },
+                        onSessionFocus = { giveKeys(ask = false) },
                         besideWiki = wikiPanelShown,
                         keysBack = keysBack,
                         onWiki = if (voice != null && wikiRead) ({ if (wikiPanelShown) closeWiki() else showWiki(takeKeys = true) }) else null,
@@ -2083,7 +2087,7 @@ fun App(
                         sidePanelFooter = {
                             recentlyClosedSection(compact = true, showEmpty = false, collapsible = true, onHistory = null)
                         },
-                        onTerminalViewChange = { tv -> updateAppearance(appearance.copy(terminalView = tv)) },
+                        onTerminalViewChange = { tv -> giveKeys(ask = false); updateAppearance(appearance.copy(terminalView = tv)) },
                         terminalContent = terminalContent,
                         terminalScrolledUp = terminalScrolledUp,
                         terminalPendingOutput = terminalPendingOutput,

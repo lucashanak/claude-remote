@@ -173,7 +173,9 @@ class DesktopWindowTest {
             assertTrue("openPicked(" in app.substringAfter(rest).substringBefore("\n        }"), rest)
         // a tap on the voice assistant's card that shows a session
         assertTrue("showTab = { openPicked(it.id) }" in app)
-        assertEquals(6, app.split("openPicked(").size - 1)
+        // a session picked for a wiki document, or opened from its notice
+        assertTrue("open = { id -> openPicked(id) }" in app)
+        assertEquals(7, app.split("openPicked(").size - 1)
     }
 
     /** TERM-6 */

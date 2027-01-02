@@ -185,12 +185,21 @@ internal fun WikiPanelKeys(
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     var from = Offset.Zero
+                    var at0 = 0L
+                    var again = false
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Final)
                         val at = event.changes.firstOrNull()?.position ?: continue
-                        if (event.type == PointerEventType.Press) from = at
+                        if (event.type == PointerEventType.Press) {
+                            // a second press at the same place in time: a double click has selected a word
+                            val now = event.changes.first().uptimeMillis
+                            again = at0 != 0L && now - at0 < viewConfiguration.doubleTapTimeoutMillis &&
+                                (at - from).getDistance() <= viewConfiguration.touchSlop
+                            at0 = now
+                            from = at
+                        }
                         if (event.type == PointerEventType.Release) {
-                            selected = (at - from).getDistance() > viewConfiguration.touchSlop
+                            selected = again || (at - from).getDistance() > viewConfiguration.touchSlop
                             presses++
                         }
                     }

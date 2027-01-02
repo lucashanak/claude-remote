@@ -295,6 +295,8 @@ fun TerminalScreen(
     besideWiki: Boolean = false,
     /** Grows when the keys come back from the wiki panel. */
     keysBack: Int = 0,
+    /** The message field is about to be focused by the screen itself. */
+    onSessionFocus: () -> Unit = {},
     /** Desktop: after a switch the focus goes to the view on the screen; null = the message field asks for it. */
     focusMoves: FocusMoves? = null,
     /** Quick access (top-bar Jarvis button, Ctrl+Shift+J / Ctrl+Shift+D caught by the platform first); null hides the button. */
@@ -426,7 +428,7 @@ fun TerminalScreen(
     LaunchedEffect(activeTabId, focusMove) {
         if (activeTabId == null) return@LaunchedEffect
         typing.focusAsked()
-        fun askField() { try { inputFocusRequester.requestFocus() } catch (_: Exception) {} }
+        fun askField() { onSessionFocus(); try { inputFocusRequester.requestFocus() } catch (_: Exception) {} }
         if (focusMoves == null || focusMove == null) askField()
         else {
             focusShownView(focusMove.ask, covered = { showPalette }) {
@@ -732,6 +734,7 @@ fun TerminalScreen(
                 }
             } else {
                 typing.focusAsked()
+                onSessionFocus()
                 try { inputFocusRequester.requestFocus() } catch (_: Exception) {}
             }
         }
