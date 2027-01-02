@@ -322,13 +322,13 @@ class SingleInstanceTest {
             val child = ProcessBuilder(
                 File(System.getProperty("java.home"), "bin/java").path, "-Xmx256m", "-Djava.awt.headless=false", "-Duser.home=${home.path}",
                 "-cp", System.getProperty("java.class.path"), BringToFrontWindow::class.java.name,
-            ).redirectErrorStream(true).redirectOutput(log)
+            ).redirectError(File(home, "window.err")).redirectOutput(log) // GTK's warnings (no accessibility bus) are not the window's words
             child.environment()["DISPLAY"] = ":" + number.readText().trim()
             child.environment().remove("WAYLAND_DISPLAY")
             val process = child.start()
             try {
-                assertTrue(process.waitFor(60, TimeUnit.SECONDS), log.readText())
-                assertEquals("state=${java.awt.Frame.MAXIMIZED_BOTH}\nfront\nunseen\n", log.readText())
+                assertTrue(process.waitFor(60, TimeUnit.SECONDS), log.readText() + File(home, "window.err").readText())
+                assertEquals("state=${java.awt.Frame.MAXIMIZED_BOTH}\nfront\nunseen\n", log.readText(), File(home, "window.err").readText())
             } finally {
                 process.destroyForcibly()
             }

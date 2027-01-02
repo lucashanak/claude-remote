@@ -738,7 +738,7 @@ class ServerTransportPool(
      * that nobody reported yet still looks usable. Its socket is closed when that takes longer than [CUT_WAIT_MS].
      */
     private fun retire(t: Transport): Job = scope.launch {
-        if (t.usable) withTimeoutOrNull(LANDING_MS) { t.closing.toList().joinAll() }
+        if (t.usable) withTimeoutOrNull(LANDING_MS) { t.closing.snapshot().joinAll() }
         val ending = scope.launch { try { t.session.disconnect() } catch (_: Exception) {} }
         if (!t.usable || withTimeoutOrNull(CUT_WAIT_MS) { ending.join() } == null) LinkPulse.of(t.session)?.abort?.invoke()
     }
@@ -879,7 +879,7 @@ class ServerTransportPool(
      * stuck in a socket ([cut]).
      */
     fun teardownAll() {
-        val all = transports.toList()
+        val all = transports.snapshot()
         all.forEach {
             it.reportedDead = true
             // F4: the read loops that EOF now must say it was us (a network change), not the network
@@ -1078,3 +1078,9 @@ internal class TransportEnd(private val label: String) : com.jcraft.jsch.Logger 
         fun of(session: Session?): TransportEnd? = try { session?.logger as? TransportEnd } catch (_: Throwable) { null }
     }
 }
+
+/**
+ * What the list holds now. Never `toList()`: for a list of one Kotlin asks the size first and the element then, and
+ * whoever takes the last one away in between makes it throw (GHA 2027-01-02, a network loss beside a replaced transport).
+ */
+internal fun <T> java.util.concurrent.CopyOnWriteArrayList<T>.snapshot(): List<T> = ArrayList(this)
