@@ -1048,7 +1048,9 @@ address or no key), `no-answer`, `gone`, `bad-request` (and `internal`), the Cze
   document is cut into the markdown parser's top blocks (long lists into pieces) for a lazy list, each drawn by the chat's
   `RichBody` without file links; images and reference links become inline links (rewritten from the parser's tree, code untouched), `:::` notices become
   quotes, long tables, quotes, nested lists and code are cut too (a cut table's pieces measure their columns from the same
-  cells, each scrolls by itself), html stays text. A single paragraph over 12 000 characters is cut short and said so. Links go through `wikiTarget`: `https` `/doc/…` of the
+  cells, each scrolls by itself), html stays text. Pieces are cut only between lines (code closed and reopened); a single line over 12 000 characters
+  is cut short with a notice at that place: no text vanishes without one (`WikiSplitTest`). Only definitions a reference used are
+  dropped, every other line that looks like one is shown. Links go through `wikiTarget`: `https` `/doc/…` of the
   configured wiki opens in the app, `#…` jumps, other web and mail links go to the browser, everything else (other schemes, a
   name before the host) is refused and said so. Only the panel of the answer that led there waits behind the screen. A selection stays inside one block. `WikiDocumentPane` is self-contained (own bar and
   contents sheet) so it can stand as a panel.

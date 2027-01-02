@@ -56,6 +56,8 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.clauderemote.ui.theme.CRTheme
@@ -103,12 +105,14 @@ private fun WikiSearch(reader: WikiReader, ui: WikiUi, wikiUrl: String?, onBack:
     ) { inner ->
         Box(Modifier.fillMaxSize().padding(inner), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.widthIn(max = WIKI_WIDTH).fillMaxSize()) {
+                // the field's own state: one that comes back from elsewhere a frame late loses keys and an input method's composition
+                var field by remember { mutableStateOf(TextFieldValue(ui.query, TextRange(ui.query.length))) }
                 OutlinedTextField(
-                    ui.query, reader::type, singleLine = true,
+                    field, { field = it; reader.type(it.text) }, singleLine = true,
                     placeholder = { Text("Hledat ve wiki", style = CRType.bodyDim) },
                     leadingIcon = { Icon(Icons.Default.Search, null, tint = c.textDim) },
-                    trailingIcon = if (ui.query.isEmpty()) null else ({
-                        IconButton(onClick = { reader.type("") }) { Icon(Icons.Default.Close, "Smazat hledání", tint = c.textDim) }
+                    trailingIcon = if (field.text.isEmpty()) null else ({
+                        IconButton(onClick = { field = TextFieldValue(""); reader.type("") }) { Icon(Icons.Default.Close, "Smazat hledání", tint = c.textDim) }
                     }),
                     textStyle = CRType.cardTitle, colors = voiceFieldColors(),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).semantics { contentDescription = "Hledání" },
@@ -221,7 +225,7 @@ internal fun WikiDocumentPane(
     }
     val own = (loaded?.doc?.url ?: entry.link)?.let { wikiTarget(it, wikiUrl) }
         .let { (it as? WikiLinkTarget.Doc)?.url ?: (it as? WikiLinkTarget.Outside)?.url }
-    val shortened = loaded != null && (loaded.doc.cut || loaded.parts.shortened)
+    val browser = own?.let { "Otevřít v prohlížeči" }
     Scaffold(
         modifier = modifier,
         containerColor = c.bg,
@@ -278,11 +282,12 @@ internal fun WikiDocumentPane(
                             }
                             // a selection scope of its own per block: one over a lazy list loses what scrolls away
                             itemsIndexed(page.parts.blocks) { i, block ->
-                                Box(Modifier.padding(start = 16.dp * (page.parts.depths[i] ?: 0).coerceAtMost(4))) {
-                                    CompositionLocalProvider(LocalTableMeasure provides page.parts.tables[i]) { SelectionContainer { RichBody(block) } }
+                                Column(Modifier.padding(start = 16.dp * (page.parts.depths[i] ?: 0))) {
+                                    CompositionLocalProvider(LocalWikiTable provides page.parts.tables[i]) { SelectionContainer { RichBody(block) } }
+                                    if (i in page.parts.cut) WikiNotice("Tady je text zkrácený, zbytek je jen v prohlížeči.", browser, onAction = { own?.let(openOutside) })
                                 }
                             }
-                            if (shortened) item { WikiNotice("Dokument je zkrácený, konec je jen v prohlížeči.", own?.let { "Otevřít v prohlížeči" }, onAction = { own?.let(openOutside) }) }
+                            if (page.doc.cut) item { WikiNotice("Dokument je zkrácený, konec je jen v prohlížeči.", browser, onAction = { own?.let(openOutside) }) }
                         }
                     }
                 }

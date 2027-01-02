@@ -1,0 +1,145 @@
+package com.clauderemote.ui
+
+import org.intellij.markdown.MarkdownElementTypes
+import org.intellij.markdown.ast.ASTNode
+import org.intellij.markdown.parser.MarkdownParser
+import kotlin.random.Random
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/** Cutting a document into pieces: no text of it may vanish without a notice at that place. */
+class WikiSplitTest {
+    private val word = Regex("""w\d+x""")
+
+    /** What a piece is drawn from: a definition is a line the renderer draws nothing of. */
+    private fun drawn(piece: String): String {
+        val gone = ArrayList<IntRange>()
+        fun walk(n: ASTNode) {
+            if (n.type == MarkdownElementTypes.LINK_DEFINITION) gone += n.startOffset until n.endOffset else n.children.forEach(::walk)
+        }
+        walk(MarkdownParser(ChatMarkdownFlavour).buildMarkdownTreeFromString(piece))
+        return piece.filterIndexed { i, _ -> gone.none { i in it } }
+    }
+
+    private class Doc(val random: Random) {
+        var n = 0
+        /** Words of table headers, which every piece repeats. */
+        val repeated = HashSet<String>()
+        val definitions = ArrayList<String>()
+        fun w() = "w${n++}x"
+        fun words(max: Int = 12) = (0..random.nextInt(max)).joinToString(" ") { w() }
+
+        fun list(depth: Int): List<String> {
+            val ordered = random.nextBoolean()
+            val pad = if (ordered) "   " else "  "
+            return (0..random.nextInt(if (depth == 0) 25 else 8)).flatMap { i ->
+                val out = arrayListOf((if (ordered) (if (random.nextBoolean()) "1. " else "${i + 1}. ") else "- ") + words())
+                repeat(random.nextInt(3)) {
+                    when (random.nextInt(6)) {
+                        0 -> if (depth < 3) out += list(depth + 1).map { pad + it }
+                        1 -> out += listOf("", pad + words(40))
+                        2 -> out += (listOf("", "```") + (0..random.nextInt(30)).map { words() } + "```").map { pad + it }
+                        3 -> out += pad + words()
+                        4 -> out += listOf("", pad + "> " + words())
+                        else -> {}
+                    }
+                }
+                out
+            }
+        }
+
+        fun block(): List<String> = when (random.nextInt(10)) {
+            0 -> listOf("## " + words(5))
+            1 -> (0..random.nextInt(20)).map { words(30) }
+            2, 3 -> list(0)
+            4 -> (0..random.nextInt(30)).flatMap { listOf("> " + words(20), if (random.nextBoolean()) ">" else "> " + words()) } +
+                (if (random.nextBoolean()) listOf("> ```", "> " + words(), ">", "> " + words(), "> ```") else emptyList())
+            5 -> {
+                val head = (0..2).map { w() }.onEach { repeated += it }
+                listOf("| " + head.joinToString(" | ") + " |", "|---|---|---|") +
+                    (0..random.nextInt(130)).map { "| ${w()} | ${words(6)} | ${w()} |" }
+            }
+            6 -> listOf("```" + if (random.nextBoolean()) "sh" else "") + (0..random.nextInt(120)).flatMap { listOf(words(), ":::") } + "```"
+            7 -> listOf(":::info") + (0..random.nextInt(20)).flatMap { listOf(words(20), "") } +
+                (if (random.nextBoolean()) listOf("## " + words(3)) + list(0) else emptyList()) + (if (random.nextInt(4) > 0) listOf(":::") else emptyList())
+            8 -> {
+                // a definition somebody uses, one nobody uses, and lines that only look like one
+                val label = "L${n++}"
+                definitions += "[$label]: /doc/${w()}"
+                listOf("${w()} [${w()}][$label]", "", "[wifi${n}]: ${w()}", "", "[INFO]: ${w()}")
+            }
+            else -> listOf("```${w()}``` " + words())
+        }
+
+        fun make(): String {
+            val out = (0..random.nextInt(10)).joinToString("\n\n") { block().joinToString("\n") }
+            return out + "\n\n" + definitions.joinToString("\n")
+        }
+    }
+
+    @Test fun everyWordOfThreeThousandDocumentsIsInAPieceOnce() {
+        var pieces = 0
+        repeat(3_000) { seed ->
+            val doc = Doc(Random(seed))
+            val text = doc.make()
+            val parts = splitWikiDocument(text)
+            pieces += parts.blocks.size
+            val found = parts.blocks.flatMap { b -> word.findAll(drawn(b)).map { it.value }.toList() }.groupingBy { it }.eachCount()
+            val missing = word.findAll(text).map { it.value }.filter { it !in found }.toList()
+            assertTrue(missing.isEmpty() || parts.cut.isNotEmpty(), "seed $seed lost ${missing.take(5)}\n${text.take(3000)}")
+            assertEquals(emptyList(), found.filter { it.value > 1 && it.key !in doc.repeated }.keys.take(5), "seed $seed\n${text.take(3000)}")
+            assertTrue(parts.blocks.all { it.length <= 12_100 }, "seed $seed")
+        }
+        assertTrue(pieces > 30_000, "$pieces")
+    }
+
+    @Test fun whatStandsInAnItemAfterItsInnerListIsCutToo() {
+        val parts = splitWikiDocument("- nahoře\n  - vnitřní\n\n" + (1..600).joinToString("\n\n") { "  pokračování $it " + "slovo ".repeat(5) })
+        assertTrue(parts.cut.isEmpty() && parts.blocks.size > 5)
+        assertTrue("pokračování 600 " in parts.blocks.last())
+        // continuation lines keep none of the item's indent: it would make code of them
+        assertTrue(parts.blocks.drop(1).none { it.startsWith(" ") })
+    }
+
+    @Test fun linesThatOnlyLookLikeDefinitionsStay() {
+        val parts = splitWikiDocument("Text [a][použitá].\n\n[wifi]: heslo123\n\n[INFO]: start\n\n- [x]: y\n\n[použitá]: /doc/a\n\n[dlouhá]: /" + "a".repeat(2_500))
+        val all = parts.blocks.joinToString("\n") { drawn(it) }
+        for (kept in listOf("wifi]: heslo123", "INFO]: start", "x]: y", "dlouhá]: /aaa")) assertTrue(kept in all, "$kept in $all")
+        assertTrue("[a](/doc/a)" in all && "použitá]" !in all, all)
+        // defined inside a quote, used outside
+        assertTrue("[a](/doc/q)" in splitWikiDocument("[a][q]\n\n> [q]: /doc/q").blocks.first())
+    }
+
+    @Test fun noticesThatAreNotClosedAndCodeOnOneLine() {
+        val open = splitWikiDocument(":::info\nuvnitř\n\nvenku\n\n## Dál")
+        assertEquals(listOf("> uvnitř", "venku", "## Dál"), open.blocks)
+        val one = splitWikiDocument("```kód```\n\n:::tip\n## Uvnitř\ntext\n:::")
+        assertTrue(one.blocks.last().startsWith("> ## Uvnitř"), one.blocks.last())
+        assertEquals(listOf("Uvnitř"), one.headings.map { it.text })
+        assertEquals(one.blocks.lastIndex, headingBlock(one, "Uvnitř"))
+    }
+
+    @Test fun aQuoteIsNotCutInsideItsCode() {
+        val code = listOf("```") + (1..200).flatMap { listOf("řádek $it kódu", "") } + "```"
+        val parts = splitWikiDocument((List(60) { "slovo $it a ještě" } + code).joinToString("\n") { "> $it" })
+        assertEquals(1, parts.blocks.count { "```" in it })
+    }
+
+    @Test fun aCountedListKeepsItsNumbers() {
+        val parts = splitWikiDocument((1..300).joinToString("\n") { "1. položka " + "slovo ".repeat(5) })
+        assertTrue(parts.blocks.size > 3)
+        assertEquals((1..300).toList(), parts.blocks.flatMap { b -> b.lines().map { it.substringBefore('.').toInt() } })
+        assertEquals("1. a\n2. b", splitWikiDocument("1. a\n1. b").blocks.single())
+    }
+
+    @Test fun aWideHeaderIsNotCopiedAndACutLineSaysSo() {
+        val head = "h".repeat(3_000)
+        val table = splitWikiDocument("| $head |\n|---|\n" + (1..120).joinToString("\n") { "| $it |" })
+        assertEquals(1, table.blocks.count { head in it })
+        assertEquals(120, table.tables.values.first().rows.size)
+        val long = splitWikiDocument("před\n\n" + "slovo ".repeat(4_000) + "\n\npo")
+        assertEquals(setOf(1), long.cut)
+        assertEquals("po", long.blocks.last())
+    }
+}

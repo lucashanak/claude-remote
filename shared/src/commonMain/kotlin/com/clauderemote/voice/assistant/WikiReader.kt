@@ -204,6 +204,7 @@ class WikiReader internal constructor(
                 if (mine != asked.get()) ui
                 else if (reply !is VoiceReply.Ok) ui.copy(deepening = false, deepSay = if (reply is VoiceReply.Refused) reply.message else why(reply))
                 else if (reply.value.busy) ui.copy(deepening = false, deepSay = "Model je zaneprázdněný, zkus to za chvíli.")
+                else if (reply.value.words) ui.copy(deepening = false, deepSay = "Hledání podle významu teď nejde.")
                 else ui.copy(deepening = false, found = reply.value, problem = null)
             }
         }

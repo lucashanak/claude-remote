@@ -12,22 +12,30 @@ import java.text.Normalizer
 
 internal data class WikiHeading(val level: Int, val text: String, val block: Int)
 
+/** A piece of a cut table: what all its pieces measure their columns from, and the whole of it for the zoomed view. */
+internal class WikiTable(
+    val measure: List<List<String>>, val header: List<String>, val rows: List<List<String>>,
+    /** The first row of this piece, from 0. */
+    val from: Int,
+)
+
 /** A document cut into pieces of markdown that are drawn one by one, and its headings. */
 class WikiParts internal constructor(
     internal val blocks: List<String>,
     internal val headings: List<WikiHeading>,
-    /** A piece of a cut table: the rows its column widths are measured from, the same for all its pieces. */
-    internal val tables: Map<Int, List<List<String>>> = emptyMap(),
+    internal val tables: Map<Int, WikiTable> = emptyMap(),
     /** A piece of a cut nested list: how deep it stood. */
     internal val depths: Map<Int, Int> = emptyMap(),
-    /** Something too long to be drawn is not all here. */
-    internal val shortened: Boolean = false,
+    /** The pieces that are not whole: a notice stands under each of them. */
+    internal val cut: Set<Int> = emptySet(),
 )
 
 /** A longer list, quote, code block or run of paragraphs is cut into pieces of about this size. */
 private const val PIECE = 2_000
 private const val TABLE_ROWS = 50
-/** What cannot be cut (one line, one paragraph) ends here; the rest is for the browser. */
+/** A longer table header is not repeated over every piece. */
+private const val MAX_COPIED_HEADER = 1_000
+/** What cannot be cut (one line) ends here, and says so; the rest is for the browser. */
 private const val MAX_BLOCK = 12_000
 /** A longer link definition is no link, and all references together add no more than [MAX_EXPANDED]. */
 private const val MAX_DEFINITION = 2_000
@@ -35,25 +43,100 @@ private const val MAX_EXPANDED = 100_000
 
 private val NOTICE = Regex("""^ {0,3}:::+\s*([\p{L}-]*)\s*$""")
 private val ITEM = Regex("""^\s*([-*+]|\d{1,9}[.)])\s""")
+private val NUMBERED = Regex("""^((?:[ \t]*>)*[ \t]*)(\d{1,9})([.)])(?=\s|$)""")
+private val OPENING = Regex("""^(?:(`{3,})[^`]*|(~{3,}).*)$""")
+private val QUOTE_OR_ITEM = Regex("""^(?:[ \t]*>)*[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?""")
 
-private fun opensFence(line: String) = line.trimStart(' ', '\t', '>').let { it.startsWith("```") || it.startsWith("~~~") }
+/** Whether a line is inside a fenced code block, line by line. */
+private class Fence {
+    var mark: String? = null
+        private set
+    private var line = ""
+    private var quoted = false
 
-/** `:::info` … `:::` of the wiki becomes a quote, its markers left out. */
+    fun step(next: String) {
+        val prefix = QUOTE_OR_ITEM.find(next)?.value.orEmpty()
+        val rest = next.substring(prefix.length)
+        // a block inside a quote ends with the quote
+        if (mark != null && quoted && '>' !in prefix) mark = null
+        val open = mark
+        if (open == null) {
+            val found = OPENING.matchEntire(rest) ?: return
+            mark = found.groupValues[1].ifEmpty { found.groupValues[2] }
+            line = next
+            quoted = '>' in prefix
+        } else if (('>' in prefix) == quoted && rest.startsWith(open) && rest.trimEnd().all { it == open[0] }) mark = null
+    }
+
+    private fun margin() = line.substring(0, line.indexOf(mark!!)).replace(Regex("[^>\\s]"), " ")
+    fun closing(): String = margin() + mark
+    fun reopening(): String = margin() + line.substring(line.indexOf(mark!!))
+}
+
+/** `:::info` … `:::` of the wiki becomes a quote, its markers left out. One never closed ends with its paragraph. */
 private fun noticesAsQuotes(text: String): String {
     if (":::" !in text) return text
-    var fenced = false
-    var inside = false
-    return text.lineSequence().mapNotNull { line ->
-        val marker = if (fenced) null else NOTICE.matchEntire(line)
-        when {
-            marker != null && !inside && marker.groupValues[1].isNotEmpty() -> { inside = true; "" }
-            marker != null && inside && marker.groupValues[1].isEmpty() -> { inside = false; "" }
-            else -> {
-                if (opensFence(line)) fenced = !fenced
-                if (inside) "> $line" else line
-            }
+    val lines = text.split('\n')
+    val fence = Fence()
+    // the markers outside code: line to the word after the colons
+    val markers = HashMap<Int, String>()
+    lines.forEachIndexed { i, line ->
+        if (fence.mark == null) NOTICE.matchEntire(line)?.let { markers[i] = it.groupValues[1] }
+        fence.step(line)
+    }
+    if (markers.isEmpty()) return text
+    val out = lines.toMutableList()
+    val at = markers.keys.sorted()
+    var done = -1
+    at.forEachIndexed { k, i ->
+        if (i <= done || markers.getValue(i).isEmpty()) return@forEachIndexed
+        val close = at.getOrNull(k + 1)?.takeIf { markers.getValue(it).isEmpty() }
+        val end = close ?: ((i + 1 until lines.size).firstOrNull { lines[it].isBlank() || lines[it].startsWith("#") } ?: lines.size)
+        out[i] = ""
+        for (j in i + 1 until end) out[j] = "> " + lines[j]
+        if (close != null) out[close] = ""
+        done = close ?: (end - 1)
+    }
+    return out.joinToString("\n")
+}
+
+/** A list written `1.` `1.` `1.` counts all the same, also where it is cut. */
+private fun counted(lines: List<String>): List<String> {
+    val fence = Fence()
+    val next = HashMap<String, Long>()
+    var blank = false
+    return lines.map { line ->
+        val inside = fence.mark != null
+        fence.step(line)
+        val m = if (inside) null else NUMBERED.find(line)
+        if (m == null) {
+            // a paragraph of its own ends the lists
+            if (!inside && blank && line.isNotBlank() && !line.first().isWhitespace() && !ITEM.containsMatchIn(line)) next.clear()
+            blank = line.isBlank()
+            return@map line
         }
-    }.joinToString("\n")
+        blank = false
+        val (margin, number, dot) = m.destructured
+        val key = margin + dot
+        next.keys.removeAll { it.length > key.length }
+        val n = next[key] ?: number.toLong()
+        next[key] = n + 1
+        margin + n + dot + line.substring(m.range.last + 1)
+    }
+}
+
+/** A line that would be read as a link's definition, and so not drawn at all, is kept as text. */
+private fun definitionsAsText(piece: String): String {
+    if ("]:" !in piece || tooCostlyForMarkdown(piece)) return piece
+    val at = ArrayList<Int>()
+    fun walk(node: ASTNode) {
+        if (node.type == MarkdownElementTypes.LINK_DEFINITION) at += piece.indexOf('[', node.startOffset) else node.children.forEach(::walk)
+    }
+    parse(piece)?.let(::walk)
+    if (at.isEmpty()) return piece
+    val out = StringBuilder(piece)
+    at.filter { it >= 0 }.sortedDescending().forEach { out.insert(it, '\\') }
+    return out.toString()
 }
 
 private class Edit(val from: Int, val to: Int, val text: String)
@@ -70,18 +153,23 @@ private fun label(raw: String) = raw.removeSurrounding("[", "]").trim().lowercas
  * What the document is rewritten in before it is drawn, found in the parser's tree so that nothing in code is touched:
  * an image becomes a link (nothing of a document is ever loaded), a reference becomes an inline link once and for all.
  */
-private fun edits(tree: ASTNode, text: String, definitions: Map<String, String>): List<Edit> {
+private fun edits(tree: ASTNode, text: String, definitions: Map<String, Definition>): List<Edit> {
     val out = ArrayList<Edit>()
     var expanded = 0
+    // a definition goes only when every reference to it carries its address
+    val used = HashSet<String>()
+    val refused = HashSet<String>()
     /** The link [node] as (its text with brackets, its address); null = not a link that leads anywhere. */
     fun link(node: ASTNode): Pair<String, String>? {
         val inline = node.type == MarkdownElementTypes.INLINE_LINK
         val words = node.child(MarkdownElementTypes.LINK_TEXT)?.raw(text)
         if (inline) return (words ?: return null) to node.child(MarkdownElementTypes.LINK_DESTINATION)?.raw(text).orEmpty()
         val named = node.child(MarkdownElementTypes.LINK_LABEL)?.raw(text) ?: return null
-        val to = definitions[label(named)] ?: return null
-        if (expanded + to.length > MAX_EXPANDED) return null
+        val key = label(named)
+        val to = definitions[key]?.to ?: return null
+        if (expanded + to.length > MAX_EXPANDED) { refused += key; return null }
         expanded += to.length
+        used += key
         // `[label]` and `[label][]` show the label itself
         return (words?.takeIf { label(it).isNotEmpty() } ?: named) to to
     }
@@ -117,8 +205,11 @@ private fun edits(tree: ASTNode, text: String, definitions: Map<String, String>)
         }
     }
     walk(tree)
-    return out
+    (used - refused).forEach { key -> definitions.getValue(key).let { out += Edit(it.from, it.end, "") } }
+    return out.sortedBy { it.from }
 }
+
+private class Definition(val to: String, val from: Int, val end: Int)
 
 private fun parse(text: String): ASTNode? = try {
     MarkdownParser(ChatMarkdownFlavour).buildMarkdownTreeFromString(text)
@@ -173,12 +264,14 @@ internal fun plainHeading(raw: String): String {
     return heading?.let { headingText(it, line) } ?: line.drop(2)
 }
 
+private fun indent(line: String) = line.length - line.trimStart(' ', '\t').length
+
 private class Cutter(val text: String, val edits: List<Edit>) {
     val blocks = ArrayList<String>()
     val headings = ArrayList<WikiHeading>()
-    val tables = HashMap<Int, List<List<String>>>()
+    val tables = HashMap<Int, WikiTable>()
     val depths = HashMap<Int, Int>()
-    var shortened = false
+    val cut = HashSet<Int>()
 
     /** [from]..[to] of the document with its edits, from the start of the line if only blanks stand before. */
     fun source(from: Int, to: Int): String {
@@ -200,122 +293,145 @@ private class Cutter(val text: String, val edits: List<Edit>) {
     fun add(piece: String, depth: Int = 0) {
         if (piece.isBlank()) return
         if (depth > 0) depths[blocks.size] = depth
-        blocks += if (piece.length <= MAX_BLOCK) piece else { shortened = true; piece.take(MAX_BLOCK) + "…" }
-    }
-
-    /** Lines gathered into pieces; a new one starts only where [mayStart] says. */
-    fun byLines(lines: List<String>, mayStart: (Int) -> Boolean, emit: (List<String>) -> Unit) {
-        var from = 0
-        var size = 0
-        lines.forEachIndexed { i, line ->
-            if (i > from && size >= PIECE && (mayStart(i) || size >= 3 * PIECE)) {
-                emit(lines.subList(from, i)); from = i; size = 0
-            }
-            size += line.length + 1
+        var drawn = piece
+        if (drawn.length > MAX_BLOCK) {
+            drawn = drawn.take(MAX_BLOCK)
+            val fence = Fence()
+            drawn.lineSequence().forEach(fence::step)
+            drawn += if (fence.mark == null) "…" else "…\n" + fence.closing()
+            cut += blocks.size
         }
-        if (from < lines.size) emit(lines.subList(from, lines.size))
+        blocks += definitionsAsText(drawn)
     }
 
-    fun code(piece: String) {
-        val lines = piece.lines()
-        val mark = lines.first().trimStart().takeWhile { it == '`' || it == '~' }
-        if (mark.length < 3) return add(piece)
-        val body = lines.drop(1).let { if (it.lastOrNull()?.trim()?.startsWith(mark) == true) it.dropLast(1) else it }
-        byLines(body, { true }) { add((listOf(lines.first()) + it + mark).joinToString("\n")) }
-    }
-
-    fun quote(piece: String) {
-        val lines = piece.lines()
-        byLines(lines, { lines[it].trim() == ">" || lines[it - 1].trim() == ">" }) { add(it.joinToString("\n")) }
+    /**
+     * [lines] in pieces, cut only between lines: where something new starts, and anywhere once a piece is far too long.
+     * Code cut in two is closed and opened again. [list]: a piece starts anew where the indent falls and loses the indent
+     * it starts with. [code]: the block is code itself. Returns (block, its first line) for every piece.
+     */
+    fun cut(lines: List<String>, list: Boolean = false, code: Boolean = false): List<Pair<Int, Int>> {
+        val made = ArrayList<Pair<Int, Int>>()
+        val fence = Fence()
+        val piece = ArrayList<String>()
+        var size = 0
+        var first = 0
+        var margin = 0
+        var reopened: String? = null
+        fun emit(closing: String?) {
+            val all = listOfNotNull(reopened) + piece + listOfNotNull(closing)
+            val drawn = if (margin == 0) all else all.map { it.drop(minOf(margin, indent(it))) }
+            if (drawn.any { it.isNotBlank() }) {
+                made += blocks.size to first
+                add(drawn.joinToString("\n").trim('\n'), (margin / 2).coerceAtMost(4))
+            }
+            piece.clear()
+            size = 0
+        }
+        lines.forEachIndexed { i, line ->
+            val inside = fence.mark != null
+            if (piece.isNotEmpty()) {
+                val starts = if (inside) code
+                else line.isBlank() || lines[i - 1].isBlank() || ITEM.containsMatchIn(line) || line.trim() == ">"
+                val falls = list && !inside && line.isNotBlank() && indent(line) < margin
+                if (falls || size >= PIECE && (starts || !inside && size >= 3 * PIECE) || size + line.length > MAX_BLOCK - 200) {
+                    emit(if (inside) fence.closing() else null)
+                    reopened = if (inside) fence.reopening() else null
+                    first = i
+                }
+            }
+            if (list && piece.none { it.isNotBlank() }) margin = indent(line)
+            piece += line
+            size += line.length + 1
+            fence.step(line)
+        }
+        emit(null)
+        return made
     }
 
     fun table(piece: String) {
         val lines = piece.lines()
-        if (lines.size <= TABLE_ROWS + 2) return add(piece)
+        if (lines.size <= TABLE_ROWS + 2 && piece.length <= MAX_BLOCK / 2) return add(piece)
+        fun cellsOf(row: String) = MarkdownTables.splitRawCells(row.trim())
         val rows = lines.drop(2)
-        val cells = rows.map { MarkdownTables.splitRawCells(it.trim()) }
+        val cells = rows.map(::cellsOf)
+        val header = cellsOf(lines.first())
+        val head = lines.take(2)
+        // a header too long to be copied stands over the first piece only
+        val later = if (head.sumOf { it.length } <= MAX_COPIED_HEADER) head
+        else listOf("|" + "  |".repeat(header.size), "|" + "---|".repeat(header.size))
         // the longest cells of each column, measured by every piece alike
         val columns = (0 until (cells.maxOfOrNull { it.size } ?: 0)).map { c ->
-            cells.mapNotNull { it.getOrNull(c) }.distinct().sortedByDescending { it.length }.take(8)
+            cells.mapNotNull { it.getOrNull(c) }.distinct().sortedByDescending { it.length }.take(8).map { it.take(200) }
         }
         val sample = (0 until (columns.maxOfOrNull { it.size } ?: 0)).map { r -> columns.map { it.getOrElse(r) { "" } } }
         var from = 0
         var size = 0
-        fun cut(to: Int) {
-            tables[blocks.size] = sample
-            add((lines.take(2) + rows.subList(from, to)).joinToString("\n"))
+        fun piece(to: Int) {
+            tables[blocks.size] = WikiTable(sample, header, cells, from)
+            add(((if (from == 0) head else later) + rows.subList(from, to)).joinToString("\n"))
             from = to
             size = 0
         }
         rows.forEachIndexed { i, row ->
-            if (i > from && (i - from >= TABLE_ROWS || size >= MAX_BLOCK / 2)) cut(i)
+            if (i > from && (i - from >= TABLE_ROWS || size + row.length > MAX_BLOCK / 2)) piece(i)
             size += row.length
         }
-        cut(rows.size)
+        piece(rows.size)
     }
 
-    /** A long list by its items, and an item with a long list of its own by that one's. */
-    fun list(node: ASTNode, depth: Int) {
-        var from = -1
-        var to = -1
-        fun flush() {
-            if (from >= 0) add(dedented(source(from, to)), depth)
-            from = -1
+    private fun headingsIn(node: ASTNode, into: ArrayList<ASTNode>) {
+        node.children.forEach { child ->
+            if (child.type.name.startsWith("ATX_") || child.type.name.startsWith("SETEXT_")) into += child else headingsIn(child, into)
         }
-        node.children.filter { it.type == MarkdownElementTypes.LIST_ITEM }.forEach { item ->
-            val inner = item.children.firstOrNull { it.type == MarkdownElementTypes.UNORDERED_LIST || it.type == MarkdownElementTypes.ORDERED_LIST }
-            if (inner != null && item.endOffset - item.startOffset > PIECE) {
-                flush()
-                add(dedented(source(item.startOffset, inner.startOffset)), depth)
-                list(inner, depth + 1)
-                if (inner.endOffset < item.endOffset) add(source(inner.endOffset, item.endOffset).trim(), depth + 1)
-            } else {
-                if (from < 0) from = item.startOffset
-                to = item.endOffset
-                if (to - from >= PIECE) flush()
-            }
-        }
-        flush()
     }
 
-    private fun dedented(piece: String): String {
-        val indent = piece.takeWhile { it == ' ' || it == '\t' }.length
-        if (indent == 0 || !ITEM.containsMatchIn(piece)) return piece
-        return piece.lines().joinToString("\n") { line -> line.drop(minOf(indent, line.takeWhile { it == ' ' || it == '\t' }.length)) }
+    private fun heading(node: ASTNode, block: Int) {
+        val words = headingText(node, text)
+        if (words.isNotEmpty()) headings += WikiHeading(node.type.name.last().digitToIntOrNull() ?: 1, words, block)
     }
 
     fun block(node: ASTNode) {
         val type = node.type
         val name = type.name
-        val long = node.endOffset - node.startOffset > PIECE
-        when {
-            type == MarkdownElementTypes.LINK_DEFINITION -> return
-            name.startsWith("ATX_") || name.startsWith("SETEXT_") -> {
-                val words = headingText(node, text)
-                if (words.isNotEmpty()) headings += WikiHeading(name.last().digitToIntOrNull() ?: 1, words, blocks.size)
-            }
-            name == "TABLE" -> return table(source(node.startOffset, node.endOffset))
-            long && (type == MarkdownElementTypes.UNORDERED_LIST || type == MarkdownElementTypes.ORDERED_LIST) -> return list(node, 0)
-            long && type == MarkdownElementTypes.BLOCK_QUOTE -> return quote(source(node.startOffset, node.endOffset))
-            long && type == MarkdownElementTypes.CODE_FENCE -> return code(source(node.startOffset, node.endOffset))
-        }
+        if (name.startsWith("ATX_") || name.startsWith("SETEXT_")) heading(node, blocks.size)
+        if (name == "TABLE") return table(source(node.startOffset, node.endOffset))
         // line ends and blank space between the blocks are nodes too
-        add(source(node.startOffset, node.endOffset))
+        val list = type == MarkdownElementTypes.UNORDERED_LIST || type == MarkdownElementTypes.ORDERED_LIST
+        val quote = type == MarkdownElementTypes.BLOCK_QUOTE
+        var lines = source(node.startOffset, node.endOffset).split('\n')
+        if (list || quote) lines = counted(lines)
+        val made = if (lines.sumOf { it.length + 1 } <= PIECE) {
+            val at = blocks.size
+            add(lines.joinToString("\n"))
+            listOf(at to 0)
+        } else cut(lines, list = list, code = type == MarkdownElementTypes.CODE_FENCE)
+        // headings of a notice, a quote or a list item are in the contents too
+        val inner = ArrayList<ASTNode>().also { headingsIn(node, it) }
+        inner.forEach { h ->
+            var start = node.startOffset
+            while (start > 0 && text[start - 1] != '\n') start--
+            val line = text.substring(start, h.startOffset).count { it == '\n' }
+            made.lastOrNull { it.second <= line }?.let { heading(h, it.first) }
+        }
     }
 
-    fun parts() = WikiParts(blocks, headings, tables, depths, shortened)
+    fun parts() = WikiParts(blocks, headings, tables, depths, cut)
 }
 
 internal fun splitWikiDocument(markdown: String): WikiParts {
     val text = noticesAsQuotes(markdown.replace("\r\n", "\n"))
     if (tooCostlyForMarkdown(text)) return splitByLines(text)
     val tree = parse(text) ?: return splitByLines(text)
-    val definitions = HashMap<String, String>()
-    tree.children.filter { it.type == MarkdownElementTypes.LINK_DEFINITION && it.endOffset - it.startOffset <= MAX_DEFINITION }.forEach { d ->
-        val named = d.child(MarkdownElementTypes.LINK_LABEL)?.raw(text) ?: return@forEach
-        val to = d.child(MarkdownElementTypes.LINK_DESTINATION)?.raw(text) ?: return@forEach
-        definitions.getOrPut(label(named)) { to }
+    val definitions = HashMap<String, Definition>()
+    // also those inside a list or a quote
+    fun collect(node: ASTNode) {
+        if (node.type != MarkdownElementTypes.LINK_DEFINITION) return node.children.forEach(::collect)
+        if (node.endOffset - node.startOffset > MAX_DEFINITION) return
+        val named = node.child(MarkdownElementTypes.LINK_LABEL)?.raw(text) ?: return
+        val to = node.child(MarkdownElementTypes.LINK_DESTINATION)?.raw(text) ?: return
+        definitions.getOrPut(label(named)) { Definition(to, node.startOffset, node.endOffset) }
     }
+    collect(tree)
     val cutter = Cutter(text, edits(tree, text, definitions))
     tree.children.forEach(cutter::block)
     return cutter.parts()
@@ -324,23 +440,20 @@ internal fun splitWikiDocument(markdown: String): WikiParts {
 /** For a text the parser would not get through: paragraphs, and headings by their `#`. Nothing is rewritten. */
 private fun splitByLines(text: String): WikiParts {
     val cutter = Cutter(text, emptyList())
-    val piece = StringBuilder()
-    var fenced = false
+    val segment = ArrayList<String>()
+    val fence = Fence()
     fun flush() {
-        cutter.add(piece.toString().trimEnd())
-        piece.clear()
+        if (segment.isNotEmpty()) cutter.cut(segment.toList())
+        segment.clear()
     }
     text.lineSequence().forEach { line ->
-        if (line.trimStart().startsWith("```")) fenced = !fenced
         val level = line.takeWhile { it == '#' }.length
-        if (!fenced && level in 1..6 && line.getOrNull(level) == ' ') {
+        if (fence.mark == null && level in 1..6 && line.getOrNull(level) == ' ') {
             flush()
             cutter.headings += WikiHeading(level, plainHeading(line), cutter.blocks.size)
             cutter.add(line)
-        } else {
-            piece.appendLine(line)
-            if (piece.length >= PIECE && (line.isBlank() || piece.length >= 4 * PIECE)) flush()
-        }
+        } else segment += line
+        fence.step(line)
     }
     flush()
     return cutter.parts()

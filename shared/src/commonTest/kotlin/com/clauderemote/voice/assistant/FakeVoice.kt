@@ -79,6 +79,8 @@ class FakeVoiceLink(private val now: () -> Long = { 1_800_000_000_000 }) : Voice
     /** The search by meaning does not get the model. */
     var busy = false
     val deep = ArrayList<String>()
+    /** A search by meaning comes back by words, with no word of a busy model. */
+    var meaningBroken = false
     /** What was searched for, and what was asked to be opened (id or url). */
     val searched = ArrayList<String>()
     val fetched = ArrayList<String>()
@@ -132,7 +134,7 @@ class FakeVoiceLink(private val now: () -> Long = { 1_800_000_000_000 }) : Voice
                 if (meaning) deep += text
                 whileFinding(if (meaning) "deep:$text" else text)
                 buildJsonObject {
-                    put("v", 1); put("ok", true); put("words", words && (!meaning || busy)); if (meaning && busy) put("busy", true)
+                    put("v", 1); put("ok", true); put("words", words && (!meaning || busy || meaningBroken)); if (meaning && busy) put("busy", true)
                     put("docs", JsonArray(pages.entries.filter { text.isEmpty() || text.lowercase() in (it.value.title + " " + it.value.text).lowercase() }.map { (id, p) ->
                         buildJsonObject { put("id", id); put("title", p.title); put("url", p.url); put("updatedMs", now()); put("heading", p.heading); put("excerpt", p.excerpt) }
                     }))

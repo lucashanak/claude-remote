@@ -2320,9 +2320,8 @@ fun App(
             com.clauderemote.storage.VoiceButtonScreen.LAUNCHER, dialog = false, home = VOICE_BUTTON_LAUNCHER, modifier = Modifier.windowInsetsPadding(insets).padding(top = 64.dp),
         )
         // an answer waits behind the document it led to; anything else the assistant shows lies over the wiki too
-        val assistantPhase = voice?.phase?.collectAsState()?.value
-        val waiting = currentScreen == Screen.WIKI && (assistantPhase as? com.clauderemote.voice.assistant.VoicePhase.Wiki)?.id.let { it != null && it == answerBehindWiki }
-        if (voice != null && voiceDesk != null && !waiting) VoicePanel(
+        if (voice != null && voiceDesk != null) UnlessWaiting(voice, currentScreen == Screen.WIKI, answerBehindWiki) {
+        VoicePanel(
             voice, voiceCapture, voiceTargets, voiceDesk, onTasks = { currentScreen = Screen.VOICE_TASKS }, overTerminal = terminalOverVoice, onOpenUrl = onOpenUrl,
             enterSaves = !isMobile,
             onWiki = { voice.reader.start(); currentScreen = Screen.WIKI },
@@ -2332,6 +2331,7 @@ fun App(
                 currentScreen = Screen.WIKI
             },
         )
+        }
         }
 
         // Server add/edit dialog
@@ -2788,3 +2788,12 @@ private suspend fun readCapped(sess: com.jcraft.jsch.Session, cmd: String): Stri
             try { ch.disconnect() } catch (_: Exception) {}
         }
     }
+
+/** [content] unless the assistant shows the question [behind] and the wiki screen is on. The phase is read here alone: it changes with every heard word. */
+@Composable
+private fun UnlessWaiting(
+    voice: com.clauderemote.voice.assistant.VoiceAssistant, onWiki: Boolean, behind: String?, content: @Composable () -> Unit,
+) {
+    val phase by voice.phase.collectAsState()
+    if (!(onWiki && behind != null && (phase as? com.clauderemote.voice.assistant.VoicePhase.Wiki)?.id == behind)) content()
+}

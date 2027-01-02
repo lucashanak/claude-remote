@@ -6,9 +6,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.text.TextRange
 import com.clauderemote.testsupport.cancelAndWait
 import com.clauderemote.testsupport.safeDeleteTree
-import com.clauderemote.ui.theme.AppearanceState
 import com.clauderemote.ui.theme.CRTheme
 import com.clauderemote.voice.Microphone
 import com.clauderemote.voice.assistant.FakeVoiceCapture
@@ -60,8 +62,8 @@ class WikiReaderUiTest {
 
     private fun filler(what: String, lines: Int = 40) = (1..lines).joinToString("\n\n") { "$what, odstavec $it." }
 
-    private fun screen(w: Int = 400, h: Int = 800, font: Float = 1f, light: Boolean = false, act: suspend ComponentRig.() -> Unit) = ComponentRig.runOn(
-        Dispatchers.Main, w, h, font, AppearanceState(),
+    private fun screen(w: Int = 400, h: Int = 800, font: Float = 1f, light: Boolean = false, act: suspend ComponentRig.() -> Unit) = ComponentRig.run(
+        w, h, font,
         content = {
             Box(Modifier.fillMaxSize().then(if (light) Modifier.invertedColors() else Modifier).background(CRTheme.colors.bg)) {
                 WikiScreen(reader, "https://wiki.example.com", onBack = { if (!reader.back()) left++ }, openOutside = { outside += it }, clock = { now })
@@ -289,7 +291,9 @@ class WikiReaderUiTest {
         val grown = splitWikiDocument("[x][d]\n\n".repeat(500) + "\n\n[d]: $long")
         assertTrue(grown.blocks.sumOf { it.length } < 200_000, "${grown.blocks.sumOf { it.length }}")
         val huge = splitWikiDocument("[x][d]\n\n[d]: https://example.com/" + "a".repeat(3_000))
-        assertEquals(listOf("[x][d]"), huge.blocks)
+        // too long to be a link: the reference stays as written and the address stays as text
+        assertEquals("[x][d]", huge.blocks.first())
+        assertTrue(huge.blocks.drop(1).single().startsWith("\\[d]: https://example.com/aaa"))
     }
 
     @Test fun imagesOfEveryKindAreLinksAndCodeIsLeftAlone() {
@@ -352,7 +356,7 @@ class WikiReaderUiTest {
         val parts = splitWikiDocument(rows)
         assertEquals(30, parts.blocks.size)
         assertTrue(parts.blocks.all { it.startsWith("| číslo | název |\n|---|---|\n|") && it.lines().size == 52 })
-        assertEquals(1, parts.tables.values.distinct().size)
+        assertEquals(1, parts.tables.values.map { it.measure }.distinct().size)
         page("a", "Tabulka", rows)
         screen {
             click("Tabulka")
@@ -379,14 +383,14 @@ class WikiReaderUiTest {
         val code = splitWikiDocument("```sh\n" + (1..900).joinToString("\n") { "echo $it" } + "\n```")
         assertTrue(code.blocks.size > 2 && code.blocks.all { it.startsWith("```sh\n") && it.endsWith("\n```") })
         val one = splitWikiDocument("slovo ".repeat(10_000))
-        assertTrue(one.shortened && one.blocks.single().length < 13_000)
+        assertTrue(one.cut == setOf(0) && one.blocks.single().length < 13_000)
         page("a", "Dlouhý", "slovo ".repeat(10_000))
         screen {
             click("Dlouhý")
             awaitShown("Dlouhý")
             until("loaded") { reader.current?.page is WikiPage.Loaded }
-            reader.current!!.list.scrollToItem(2)
-            awaitShown("konec je jen v prohlížeči")
+            reader.current!!.list.scrollToItem(1, 100_000)
+            awaitShown("Tady je text zkrácený")
         }
     }
 
@@ -494,10 +498,45 @@ class WikiReaderUiTest {
         assertEquals("https://wiki.example.com", overview.wikiUrl)
     }
 
+    @Test fun aZoomedPieceShowsTheWholeTableAndSaysWhichRows() {
+        page("a", "Tabulka", rows)
+        screen {
+            click("Tabulka")
+            awaitShown("číslo")
+            click("⤢")
+            awaitShown("Řádky 1–300 z 1500")
+            assertTrue(shows("200"), "rows of other pieces")
+        }
+    }
+
+    @Test fun aSearchByMeaningThatCameBackByWordsSaysSo() {
+        page("h", "Hosting", "smlouva")
+        link.words = true
+        screen {
+            awaitShown("Naposledy změněné")
+            type("smlouva")
+            awaitShown("Hledat i podle významu")
+            link.meaningBroken = true
+            click("Hledat i podle významu")
+            awaitShown("Hledání podle významu teď nejde.")
+        }
+    }
+
+    /** The field has its own text: the reader's comes back a frame later and would take an input method's composition. */
+    @Test fun whatIsBeingComposedInTheSearchFieldStays() = screen {
+        awaitShown("Naposledy změněné")
+        type("sm")
+        val before = field().config[SemanticsProperties.EditableText]
+        field().config[SemanticsActions.SetSelection].action!!.invoke(1, 1, false)
+        frames()
+        assertEquals(before, field().config[SemanticsProperties.EditableText])
+        assertEquals(TextRange(1), field().config[SemanticsProperties.TextSelectionRange])
+    }
+
     private val acts = ArrayList<Pair<String, String?>>()
 
-    private fun answerPanel(act: suspend ComponentRig.() -> Unit) = ComponentRig.runOn(
-        Dispatchers.Main, 500, 1200, 1f, AppearanceState(),
+    private fun answerPanel(act: suspend ComponentRig.() -> Unit) = ComponentRig.run(
+        500, 1200,
         content = {
             Box(Modifier.fillMaxSize().background(CRTheme.colors.bg)) {
                 VoicePanel(

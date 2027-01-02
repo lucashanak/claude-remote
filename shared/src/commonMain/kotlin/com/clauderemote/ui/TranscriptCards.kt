@@ -1270,8 +1270,11 @@ internal fun parseMarkdownTable(
     }
 }
 
-/** The rows a table's column widths are measured from, so that the pieces of a cut table line up; null = its own. */
-internal val LocalTableMeasure = androidx.compose.runtime.staticCompositionLocalOf<List<List<String>>?> { null }
+/** The table a piece was cut out of: its columns line up with the other pieces, and zoomed it is all there. */
+internal val LocalWikiTable = androidx.compose.runtime.staticCompositionLocalOf<WikiTable?> { null }
+
+/** The most rows of a cut table shown at once when zoomed. */
+internal const val ZOOM_ROWS = 300
 
 /** A raw table cell as text, its links tappable. */
 private fun tableCellText(raw: String, linkColor: Color): AnnotatedString = buildAnnotatedString {
@@ -1315,7 +1318,8 @@ private fun CRMarkdownTable(model: com.mikepenz.markdown.compose.components.Mark
     val cleanedBody = remember(parsed, c.accent) { parsed.body.map { row -> row.map { tableCellText(it, c.accent) } } }
     val numCols = (listOf(cleanedHeader) + cleanedBody).maxOf { it.size }
 
-    val measure = LocalTableMeasure.current
+    val whole = LocalWikiTable.current
+    val measure = whole?.measure
     val measureRows = remember(measure, c.accent) { measure?.map { row -> row.map { tableCellText(it, c.accent) } } }
 
     var expanded by remember { mutableStateOf(false) }
@@ -1364,6 +1368,12 @@ private fun CRMarkdownTable(model: com.mikepenz.markdown.compose.components.Mark
         }
     }
     if (expanded) {
+        // of a cut table: all of it, or this many rows from this piece on
+        val from = whole?.let { minOf(it.from, maxOf(0, it.rows.size - ZOOM_ROWS)) } ?: 0
+        val zoomHeader = remember(whole, cleanedHeader) { whole?.header?.map { tableCellText(it, c.accent) } ?: cleanedHeader }
+        val zoomBody = remember(whole, cleanedBody) {
+            whole?.rows?.subList(from, minOf(whole.rows.size, from + ZOOM_ROWS))?.map { row -> row.map { tableCellText(it, c.accent) } } ?: cleanedBody
+        }
         Dialog(
             onDismissRequest = { expanded = false },
             properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -1391,7 +1401,10 @@ private fun CRMarkdownTable(model: com.mikepenz.markdown.compose.components.Mark
                                     .padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Tabulka", style = CRType.cardTitle, color = c.text)
+                                Text(
+                                    if (whole == null || whole.rows.size <= ZOOM_ROWS) "Tabulka" else "Řádky ${from + 1}–${from + zoomBody.size} z ${whole.rows.size}",
+                                    style = CRType.cardTitle, color = c.text,
+                                )
                                 Spacer(Modifier.weight(1f))
                                 Text(
                                     "✕",
@@ -1410,9 +1423,9 @@ private fun CRMarkdownTable(model: com.mikepenz.markdown.compose.components.Mark
                         ) {
                             CompositionLocalProvider(LocalUriHandler provides closing) {
                                 TableGrid(
-                                    header = cleanedHeader,
-                                    body = cleanedBody,
-                                    numCols = numCols,
+                                    header = zoomHeader,
+                                    body = zoomBody,
+                                    numCols = maxOf(numCols, zoomHeader.size, zoomBody.maxOfOrNull { it.size } ?: 0),
                                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                                 )
                             }

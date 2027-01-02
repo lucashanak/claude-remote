@@ -79,14 +79,9 @@ internal class ComponentRig private constructor(private val scene: androidx.comp
     fun pixels(): Bitmap = surface.makeImageSnapshot().use { Bitmap.makeFromImage(it) }
 
     companion object {
-        fun run(width: Int = 400, height: Int = 800, font: Float = 1f, look: AppearanceState = AppearanceState(), content: @Composable () -> Unit, test: suspend ComponentRig.() -> Unit): Unit =
-            runOn(kotlin.coroutines.EmptyCoroutineContext, width, height, font, look, content, test)
-
-        /** [on] = `Dispatchers.Main` where state changes on other threads while the rig looks: Compose sends its apply notifications there. */
-        fun runOn(
-            on: kotlin.coroutines.CoroutineContext, width: Int, height: Int, font: Float, look: AppearanceState,
-            content: @Composable () -> Unit, test: suspend ComponentRig.() -> Unit,
-        ): Unit = runBlocking(on) {
+        // on `Dispatchers.Main`: what the tests show changes on other threads too, and Compose sends its apply notifications
+        // there. A rig composing on a thread of its own now and then misses one and draws the old state.
+        fun run(width: Int = 400, height: Int = 800, font: Float = 1f, look: AppearanceState = AppearanceState(), content: @Composable () -> Unit, test: suspend ComponentRig.() -> Unit): Unit = runBlocking(kotlinx.coroutines.Dispatchers.Main) {
             val owners = mutableListOf<SemanticsOwner>()
             val platform = object : PlatformContext by PlatformContext.Empty {
                 override val windowInfo = object : WindowInfo {
