@@ -2209,8 +2209,9 @@ class StandingTest(Base):
     def test_r2_no_batch_is_made_of_the_dialog_he_is_asked_about(self):
         self.propose()
         w = self.worker_on(wake=True)
-        self.ticks(w, 2)
-        self.assertEqual((w.s["wb"], w.s["blocks"][TARGET]["told"]), (None, False))
+        for _ in range(3):
+            self.ticks(w, 1)
+            self.assertEqual((w.s["wb"], w.s["blocks"][TARGET]["told"]), (None, False))
 
     def test_r2_another_dialog_or_another_session_is_told(self):
         self.propose()
@@ -2219,9 +2220,9 @@ class StandingTest(Base):
 
     def test_r2_a_batch_from_before_the_proposal_does_not_tell_it_either(self):
         w = self.worker_on(wake=True)
-        self.tm.panes["%1"].box = "rozepsané"  # the wake cannot go in, its 3 minutes run
+        self.tm.panes["%1"].box = "rozepsané"  # the wake cannot go in, its minute runs
         self.prompt(age_s=900)
-        self.ticks(w, 2)
+        self.ticks(w, 1)
         self.assertIsNotNone(w.s["wb"])
         self.prompt()
         self.propose()
@@ -2234,7 +2235,7 @@ class StandingTest(Base):
         w = self.worker_on(wake=True)
         self.tm.panes["%1"].box = "rozepsané"
         self.prompt(age_s=900)
-        self.ticks(w, 2)
+        self.ticks(w, 1)
         self.prompt()
         self.propose()
         disk = []
@@ -2650,7 +2651,7 @@ class StandingTest(Base):
         self.minutes(3)
         rec = self.ops().get(p["id"])
         self.assertEqual((rec["state"], rec["reason"]), ("expired", "gone"))
-        self.assertEqual(self.keys(), [])
+        self.assertEqual([c for c in self.tm.calls if c[0] == "send-keys" and "%1" not in c], [])  # %1: Jarvis's own wake
 
     def test_the_proof_of_a_switch_passes_a_hot_proposal_the_next_request_waits(self):
         import jarvisacct as JC

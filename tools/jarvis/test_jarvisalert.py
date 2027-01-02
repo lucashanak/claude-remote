@@ -148,13 +148,13 @@ class AlertFileTest(Base):
 # ------------------------------------------------------------------------------------------------- blocks
 
 class GraceTest(Base):
-    def test_other_session_waits_15_min_then_one_alert(self):
+    def test_a_dialog_waits_1_min_then_one_alert(self):
         self.sessions = {TARGET: sess(TARGET, "perm", T0)}
         self.tick()
-        self.advance(14)
+        self.advance(0.9)
         self.tick()
         self.assertEqual(self.alerts(), [])
-        self.advance(1)
+        self.advance(0.1)
         self.tick()
         a = self.alerts()
         self.assertEqual([(x["kind"], x["text"], x["name"]) for x in a],
@@ -163,14 +163,14 @@ class GraceTest(Base):
         self.tick()
         self.assertEqual(len(self.alerts()), 1)  # one episode, one alert
 
-    def test_task_session_waits_3_min(self):
+    def test_a_dialog_of_a_task_session_waits_1_min(self):
         self.task(to=TARGET)
         self.sessions = {TARGET: sess(TARGET, "ask", T0)}
         self.tick()
-        self.advance(2)
+        self.advance(0.9)
         self.tick()
         self.assertEqual(self.alerts(), [])
-        self.advance(1)
+        self.advance(0.1)
         self.tick()
         self.assertEqual(self.texts(), ["jarvis-test se ptá."])
 
@@ -184,7 +184,7 @@ class GraceTest(Base):
 
     def test_presence_is_tmux_client_input_younger_than_2_min(self):
         self.present_at = T0 - 3 * MIN
-        self.sessions = {TARGET: sess(TARGET, "waiting", T0)}
+        self.sessions = {TARGET: sess(TARGET, "limit", T0)}
         self.tick()
         self.advance(2)
         self.tick()
@@ -407,7 +407,7 @@ class DialogEpisodeTest(Base):
 
 
 class BatchTest(Base):
-    def test_due_items_go_in_one_line_and_the_next_waits_5_min(self):
+    def test_due_items_go_in_one_line_and_the_next_waits_a_minute(self):
         self.sessions = {TARGET: sess(TARGET, "perm", T0), OTHER: sess(OTHER, "question", T0)}
         self.tick()
         self.advance(15)
@@ -420,12 +420,22 @@ class BatchTest(Base):
         self.assertIn("RAG se v odpovědi ptá", a[0]["text"])
         third = "claude-server-p--third"
         self.sessions[third] = sess(third, "waiting", self.fx.clock.ms - 15 * MIN)
-        self.advance(1)
+        self.advance(0.5)
         self.tick()
-        self.assertEqual(len(self.alerts()), 1)  # 1 interruption per 5 min
-        self.advance(4)
+        self.assertEqual(len(self.alerts()), 1)  # 1 interruption per minute
+        self.advance(0.5)
         self.tick()
         self.assertEqual(self.texts()[-1], "third čeká na tebe.")
+
+    def test_what_is_no_dialog_waits_5_min_behind_the_last_line(self):
+        self.w.state["lastEmit"] = T0
+        self.w._add(T0, src="watch", sub="ci", name=None, at=T0, text="Splněno: testy")
+        self.advance(4.9)
+        self.tick()
+        self.assertEqual(self.alerts(), [])
+        self.advance(0.1)
+        self.tick()
+        self.assertEqual(self.texts(), ["Splněno: testy."])
 
     def test_a_long_batch_is_cut_and_counted(self):
         names = [f"claude-server-projekt-{i:02d}--session-s-dlouhym-jmenem-{i:02d}" for i in range(30)]
@@ -1200,8 +1210,9 @@ class MutationTest(unittest.TestCase):
     """Each policy's tests must FAIL when the policy is switched off."""
 
     MUTANTS = {
-        "grace": (lambda: mock.patch.object(JA.AlertWorker, "grace", lambda self, b, now: 0), GraceTest),
+        "grace": (lambda: mock.patch.object(JA.AlertWorker, "grace", lambda self, b, now, is_open=False: 0), GraceTest),
         "batch": (lambda: mock.patch.object(JA, "BATCH_GAP_MS", 0), BatchTest),
+        "batch-fast": (lambda: mock.patch.object(JA, "FAST_GAP_MS", 0), BatchTest),
         "dedup": (lambda: mock.patch.object(JA, "REPEAT_MS", 0), DedupTest),
         "dialog-episode": (lambda: mock.patch.object(JA.AlertWorker, "same_dialog", lambda self, *a: False),
                            DialogEpisodeTest),

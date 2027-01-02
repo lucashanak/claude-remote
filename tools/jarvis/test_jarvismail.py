@@ -127,6 +127,8 @@ class FakeTmux:
             if not ps:
                 return 1, ""
             return 0, "".join(f"{p.pane}\t{p.pane_pid}\t{p.name}\t{int(p.dead)}\t{p.mode}\n" for p in ps)
+        if cmd == "list-clients" and "-t" not in args:  # every client: activity, created, session
+            return 0, "".join(f"{a} {c} {p.name}\n" for p in self.panes.values() for a, c in getattr(p, "clients", ()))
         if cmd == "list-clients":
             name = args[args.index("-t") + 1].lstrip("=")
             return 0, "".join(f"{a}\n" for p in self.by_name(name) for a in p.activity)
