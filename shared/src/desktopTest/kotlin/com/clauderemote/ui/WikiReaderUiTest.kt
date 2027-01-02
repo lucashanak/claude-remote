@@ -533,6 +533,24 @@ class WikiReaderUiTest {
         assertEquals(TextRange(1), field().config[SemanticsProperties.TextSelectionRange])
     }
 
+    /** What the renderer itself draws: the numbers of the document, not its own counting. */
+    @Test fun theWrittenNumbersAreOnTheScreen() {
+        page(
+            "a", "Čísla",
+            "12. ledna\n24. ledna\n\ntext\n\n5. 1. 2027\n12. 1. 2027\n\ntext\n\n- termíny:\n  12. prosince\n  24. prosince\n\ntext\n\n" +
+                "31. konec roku\n1. ledna\n\ntext\n\n- Krok B\n  1. c\n  2. d\n\n:::info\n7. a\n8. b\n\nmezi\n\n1. zas\n:::",
+        )
+        screen(h = 2000) {
+            click("Čísla")
+            awaitShown("ledna")
+            val drawn = texts().map { it.trim() }
+            for (n in listOf("12.", "24.", "5.", "31.", "7.", "8.")) assertTrue(n in drawn, "$n in $drawn")
+            // "5. 1. 2027" and "12. 1. 2027" are each a number inside a number; then "1. ledna" and the notice's
+            assertEquals(5, drawn.count { it == "1." }, "$drawn")
+            assertEquals(2, drawn.count { it == "12." } - 1, "$drawn")
+        }
+    }
+
     private val acts = ArrayList<Pair<String, String?>>()
 
     private fun answerPanel(act: suspend ComponentRig.() -> Unit) = ComponentRig.run(

@@ -43,47 +43,65 @@ private const val MAX_EXPANDED = 100_000
 
 private val NOTICE = Regex("""^ {0,3}:::+\s*([\p{L}-]*)\s*$""")
 private val ITEM = Regex("""^\s*([-*+]|\d{1,9}[.)])\s""")
-private val NUMBERED = Regex("""^((?:[ \t]*>)*[ \t]*)(\d{1,9})([.)])(?=\s|$)""")
+private val QUOTE_MARKS = Regex("""^(?: {0,3}> ?)+""")
 private val OPENING = Regex("""^(?:(`{3,})[^`]*|(~{3,}).*)$""")
-private val QUOTE_OR_ITEM = Regex("""^(?:[ \t]*>)*[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?""")
 
-/** Whether a line is inside a fenced code block, line by line. */
-private class Fence {
-    var mark: String? = null
-        private set
-    private var line = ""
-    private var quoted = false
+/** A line of a code block: where the block starts, its fence (null = indented code) and that code's own indent. */
+private class CodeLine(val first: Int, val mark: String?, val base: Int = 0)
 
-    fun step(next: String) {
-        val prefix = QUOTE_OR_ITEM.find(next)?.value.orEmpty()
-        val rest = next.substring(prefix.length)
-        // a block inside a quote ends with the quote
-        if (mark != null && quoted && '>' !in prefix) mark = null
-        val open = mark
-        if (open == null) {
-            val found = OPENING.matchEntire(rest) ?: return
-            mark = found.groupValues[1].ifEmpty { found.groupValues[2] }
-            line = next
-            quoted = '>' in prefix
-        } else if (('>' in prefix) == quoted && rest.startsWith(open) && rest.trimEnd().all { it == open[0] }) mark = null
+private fun quoteMarks(line: String) = QUOTE_MARKS.find(line)?.value.orEmpty()
+
+/** Which lines of [text] are code, as the parser reads it. */
+private fun codeLines(text: String, lines: List<String>, tree: ASTNode? = parse(text)): Array<CodeLine?> {
+    val starts = IntArray(lines.size)
+    for (i in 1 until lines.size) starts[i] = starts[i - 1] + lines[i - 1].length + 1
+    fun lineOf(at: Int) = starts.binarySearch(at).let { if (it >= 0) it else -it - 2 }
+    val out = arrayOfNulls<CodeLine>(lines.size)
+    fun walk(node: ASTNode) {
+        val fenced = node.type == MarkdownElementTypes.CODE_FENCE
+        if (!fenced && node.type != MarkdownElementTypes.CODE_BLOCK) return node.children.forEach(::walk)
+        val first = lineOf(node.startOffset)
+        val last = lineOf((node.endOffset - 1).coerceAtLeast(node.startOffset))
+        val code = if (fenced) {
+            val mark = node.children.firstOrNull { it.type.name == "CODE_FENCE_START" }?.raw(text)?.trim()?.takeWhile { it == '`' || it == '~' }
+            CodeLine(first, mark?.ifEmpty { null } ?: "```")
+        } else CodeLine(
+            first, null,
+            (first..last).map { lines[it].substring(quoteMarks(lines[it]).length) }.filter { it.isNotBlank() }.minOfOrNull(::indent) ?: 4,
+        )
+        for (i in first..last) out[i] = code
     }
-
-    private fun margin() = line.substring(0, line.indexOf(mark!!)).replace(Regex("[^>\\s]"), " ")
-    fun closing(): String = margin() + mark
-    fun reopening(): String = margin() + line.substring(line.indexOf(mark!!))
+    tree?.let(::walk)
+    return out
 }
 
+/** The same for a text too costly to parse: by its fences. */
+private fun fencedLines(lines: List<String>): Array<CodeLine?> {
+    var open: CodeLine? = null
+    return Array(lines.size) { i ->
+        val rest = lines[i].trimStart(' ', '\t', '>')
+        val now = open
+        if (now == null) {
+            OPENING.matchEntire(rest)?.let { m -> open = CodeLine(i, m.groupValues[1].ifEmpty { m.groupValues[2] }) }
+            open
+        } else {
+            if (rest.startsWith(now.mark.orEmpty()) && rest.trimEnd().all { it == now.mark.orEmpty().first() }) open = null
+            now
+        }
+    }
+}
+
+/** The opening line of a fence without what else stands before the fence on it: a list's bullet becomes blanks. */
+private fun fenceMargin(opening: String, mark: String) = opening.substring(0, opening.indexOf(mark).coerceAtLeast(0)).replace(Regex("[^>\\s]"), " ")
+
 /** `:::info` … `:::` of the wiki becomes a quote, its markers left out. One never closed ends with its paragraph. */
-private fun noticesAsQuotes(text: String): String {
+internal fun noticesAsQuotes(text: String): String {
     if (":::" !in text) return text
     val lines = text.split('\n')
-    val fence = Fence()
+    val code = if (tooCostlyForMarkdown(text)) fencedLines(lines) else codeLines(text, lines)
     // the markers outside code: line to the word after the colons
     val markers = HashMap<Int, String>()
-    lines.forEachIndexed { i, line ->
-        if (fence.mark == null) NOTICE.matchEntire(line)?.let { markers[i] = it.groupValues[1] }
-        fence.step(line)
-    }
+    lines.forEachIndexed { i, line -> if (code[i] == null) NOTICE.matchEntire(line)?.let { markers[i] = it.groupValues[1] } }
     if (markers.isEmpty()) return text
     val out = lines.toMutableList()
     val at = markers.keys.sorted()
@@ -98,31 +116,6 @@ private fun noticesAsQuotes(text: String): String {
         done = close ?: (end - 1)
     }
     return out.joinToString("\n")
-}
-
-/** A list written `1.` `1.` `1.` counts all the same, also where it is cut. */
-private fun counted(lines: List<String>): List<String> {
-    val fence = Fence()
-    val next = HashMap<String, Long>()
-    var blank = false
-    return lines.map { line ->
-        val inside = fence.mark != null
-        fence.step(line)
-        val m = if (inside) null else NUMBERED.find(line)
-        if (m == null) {
-            // a paragraph of its own ends the lists
-            if (!inside && blank && line.isNotBlank() && !line.first().isWhitespace() && !ITEM.containsMatchIn(line)) next.clear()
-            blank = line.isBlank()
-            return@map line
-        }
-        blank = false
-        val (margin, number, dot) = m.destructured
-        val key = margin + dot
-        next.keys.removeAll { it.length > key.length }
-        val n = next[key] ?: number.toLong()
-        next[key] = n + 1
-        margin + n + dot + line.substring(m.range.last + 1)
-    }
 }
 
 /** A line that would be read as a link's definition, and so not drawn at all, is kept as text. */
@@ -148,6 +141,37 @@ private val REFERENCES = setOf(MarkdownElementTypes.FULL_REFERENCE_LINK, Markdow
 private val LINKS = REFERENCES + MarkdownElementTypes.INLINE_LINK
 
 private fun label(raw: String) = raw.removeSurrounding("[", "]").trim().lowercase()
+
+/**
+ * An ordered list whose every item is written `1.` is counted here, whole, so that a cut does not start it again. A number
+ * of more digits is a wider marker: the item's other lines move with it, or they would fall out of the item.
+ */
+private fun numberings(tree: ASTNode, text: String, out: ArrayList<Edit>) {
+    if (tree.type == MarkdownElementTypes.ORDERED_LIST) {
+        val items = tree.children.filter { it.type == MarkdownElementTypes.LIST_ITEM }
+        val marks = items.mapNotNull { item -> item.children.firstOrNull { it.type.name == "LIST_NUMBER" } }
+        if (marks.size > 1 && marks.size == items.size && marks.all { it.raw(text).trim().dropLast(1) == "1" }) items.forEachIndexed { i, item ->
+            if (i == 0) return@forEachIndexed
+            val number = (i + 1).toString()
+            val at = marks[i].startOffset + marks[i].raw(text).indexOf('1')
+            out += Edit(at, at + 1, number)
+            // how many quotes the list itself stands in
+            val depth = text.substring(text.lastIndexOf('\n', at) + 1, at).count { it == '>' }
+            var line = text.indexOf('\n', at) + 1
+            while (line in 1 until item.endOffset) {
+                var to = line
+                repeat(depth) {
+                    var k = to
+                    while (k < text.length && text[k] == ' ') k++
+                    if (k < text.length && text[k] == '>') to = if (text.getOrNull(k + 1) == ' ') k + 2 else k + 1
+                }
+                if (to < item.endOffset && text.getOrNull(to) != '\n') out += Edit(to, to, " ".repeat(number.length - 1))
+                line = text.indexOf('\n', line) + 1
+            }
+        }
+    }
+    tree.children.forEach { numberings(it, text, out) }
+}
 
 /**
  * What the document is rewritten in before it is drawn, found in the parser's tree so that nothing in code is touched:
@@ -205,6 +229,7 @@ private fun edits(tree: ASTNode, text: String, definitions: Map<String, Definiti
         }
     }
     walk(tree)
+    numberings(tree, text, out)
     (used - refused).forEach { key -> definitions.getValue(key).let { out += Edit(it.from, it.end, "") } }
     return out.sortedBy { it.from }
 }
@@ -278,6 +303,8 @@ private class Cutter(val text: String, val edits: List<Edit>) {
         var start = from
         while (start > 0 && (text[start - 1] == ' ' || text[start - 1] == '\t')) start--
         var i = edits.binarySearch { it.from.compareTo(start) }.let { if (it < 0) -it - 1 else it }
+        // several edits may stand at one place
+        while (i > 0 && edits[i - 1].from >= start) i--
         if (i >= edits.size || edits[i].from >= to) return text.substring(start, to).trimEnd()
         val out = StringBuilder()
         var at = start
@@ -296,9 +323,9 @@ private class Cutter(val text: String, val edits: List<Edit>) {
         var drawn = piece
         if (drawn.length > MAX_BLOCK) {
             drawn = drawn.take(MAX_BLOCK)
-            val fence = Fence()
-            drawn.lineSequence().forEach(fence::step)
-            drawn += if (fence.mark == null) "…" else "…\n" + fence.closing()
+            val lines = drawn.split('\n')
+            val open = (if (tooCostlyForMarkdown(drawn)) fencedLines(lines) else codeLines(drawn, lines)).last()
+            drawn += if (open?.mark == null) "…" else "…\n" + fenceMargin(lines[open.first], open.mark) + open.mark
             cut += blocks.size
         }
         blocks += definitionsAsText(drawn)
@@ -306,43 +333,52 @@ private class Cutter(val text: String, val edits: List<Edit>) {
 
     /**
      * [lines] in pieces, cut only between lines: where something new starts, and anywhere once a piece is far too long.
-     * Code cut in two is closed and opened again. [list]: a piece starts anew where the indent falls and loses the indent
-     * it starts with. [code]: the block is code itself. Returns (block, its first line) for every piece.
+     * Code cut in two is closed and opened again; [inCode] says which lines are code. Text keeps being text: a piece loses
+     * the indent it starts with ([quote]: behind the quote marks), else it would be read as code. [list]: a piece starts
+     * anew where the indent falls. [isCode]: the block is code itself. Returns (block, its first line) for every piece.
      */
-    fun cut(lines: List<String>, list: Boolean = false, code: Boolean = false): List<Pair<Int, Int>> {
+    fun cut(lines: List<String>, inCode: Array<CodeLine?>, list: Boolean = false, quote: Boolean = false, isCode: Boolean = false): List<Pair<Int, Int>> {
         val made = ArrayList<Pair<Int, Int>>()
-        val fence = Fence()
         val piece = ArrayList<String>()
         var size = 0
         var first = 0
         var margin = 0
         var reopened: String? = null
+        fun marks(line: String) = if (quote) quoteMarks(line) else ""
+        fun rest(line: String) = line.substring(marks(line).length)
         fun emit(closing: String?) {
             val all = listOfNotNull(reopened) + piece + listOfNotNull(closing)
-            val drawn = if (margin == 0) all else all.map { it.drop(minOf(margin, indent(it))) }
+            val drawn = if (margin == 0) all else all.map { marks(it) + rest(it).let { r -> r.drop(minOf(margin, indent(r))) } }
             if (drawn.any { it.isNotBlank() }) {
                 made += blocks.size to first
-                add(drawn.joinToString("\n").trim('\n'), (margin / 2).coerceAtMost(4))
+                add(drawn.joinToString("\n").trim('\n'), if (list) (margin / 2).coerceAtMost(4) else 0)
             }
             piece.clear()
             size = 0
         }
+        var started = false
         lines.forEachIndexed { i, line ->
-            val inside = fence.mark != null
+            val code = inCode[i]
+            val inside = code != null && code.first < i
             if (piece.isNotEmpty()) {
-                val starts = if (inside) code
-                else line.isBlank() || lines[i - 1].isBlank() || ITEM.containsMatchIn(line) || line.trim() == ">"
-                val falls = list && !inside && line.isNotBlank() && indent(line) < margin
+                val starts = if (inside) isCode
+                else rest(line).isBlank() || rest(lines[i - 1]).isBlank() || ITEM.containsMatchIn(rest(line))
+                val falls = (list || quote) && !inside && rest(line).isNotBlank() && indent(rest(line)) < margin
                 if (falls || size >= PIECE && (starts || !inside && size >= 3 * PIECE) || size + line.length > MAX_BLOCK - 200) {
-                    emit(if (inside) fence.closing() else null)
-                    reopened = if (inside) fence.reopening() else null
+                    val mark = code?.mark?.takeIf { inside }
+                    emit(mark?.let { fenceMargin(lines[code.first], it) + it })
+                    reopened = mark?.let { fenceMargin(lines[code.first], it) + lines[code.first].substring(lines[code.first].indexOf(it).coerceAtLeast(0)) }
                     first = i
+                    started = false
                 }
             }
-            if (list && piece.none { it.isNotBlank() }) margin = indent(line)
+            if (!started && !isCode && rest(line).isNotBlank()) {
+                started = true
+                // indented code keeps the four blanks that make it code
+                margin = if (code != null && code.mark == null) maxOf(0, code.base - 4) else indent(rest(reopened ?: line))
+            }
             piece += line
             size += line.length + 1
-            fence.step(line)
         }
         emit(null)
         return made
@@ -398,20 +434,24 @@ private class Cutter(val text: String, val edits: List<Edit>) {
         // line ends and blank space between the blocks are nodes too
         val list = type == MarkdownElementTypes.UNORDERED_LIST || type == MarkdownElementTypes.ORDERED_LIST
         val quote = type == MarkdownElementTypes.BLOCK_QUOTE
-        var lines = source(node.startOffset, node.endOffset).split('\n')
-        if (list || quote) lines = counted(lines)
-        val made = if (lines.sumOf { it.length + 1 } <= PIECE) {
+        val source = source(node.startOffset, node.endOffset)
+        val lines = source.split('\n')
+        val made = if (source.length <= PIECE) {
             val at = blocks.size
-            add(lines.joinToString("\n"))
+            add(source)
             listOf(at to 0)
-        } else cut(lines, list = list, code = type == MarkdownElementTypes.CODE_FENCE)
+        } else cut(lines, codeLines(source, lines), list = list, quote = quote, isCode = type == MarkdownElementTypes.CODE_FENCE || type == MarkdownElementTypes.CODE_BLOCK)
         // headings of a notice, a quote or a list item are in the contents too
         val inner = ArrayList<ASTNode>().also { headingsIn(node, it) }
+        // one walk over the block, however many headings: both the lines and the pieces only go forward
+        var at = node.startOffset
+        while (at > 0 && text[at - 1] != '\n') at--
+        var line = 0
+        var piece = 0
         inner.forEach { h ->
-            var start = node.startOffset
-            while (start > 0 && text[start - 1] != '\n') start--
-            val line = text.substring(start, h.startOffset).count { it == '\n' }
-            made.lastOrNull { it.second <= line }?.let { heading(h, it.first) }
+            while (at < h.startOffset) if (text[at++] == '\n') line++
+            while (piece + 1 < made.size && made[piece + 1].second <= line) piece++
+            made.getOrNull(piece)?.let { heading(h, it.first) }
         }
     }
 
@@ -440,22 +480,24 @@ internal fun splitWikiDocument(markdown: String): WikiParts {
 /** For a text the parser would not get through: paragraphs, and headings by their `#`. Nothing is rewritten. */
 private fun splitByLines(text: String): WikiParts {
     val cutter = Cutter(text, emptyList())
-    val segment = ArrayList<String>()
-    val fence = Fence()
-    fun flush() {
-        if (segment.isNotEmpty()) cutter.cut(segment.toList())
-        segment.clear()
+    val lines = text.split('\n')
+    val code = fencedLines(lines)
+    var from = 0
+    fun flush(to: Int) {
+        if (to <= from) return
+        val segment = lines.subList(from, to)
+        cutter.cut(segment, fencedLines(segment))
     }
-    text.lineSequence().forEach { line ->
+    lines.forEachIndexed { i, line ->
         val level = line.takeWhile { it == '#' }.length
-        if (fence.mark == null && level in 1..6 && line.getOrNull(level) == ' ') {
-            flush()
+        if (code[i] == null && level in 1..6 && line.getOrNull(level) == ' ') {
+            flush(i)
             cutter.headings += WikiHeading(level, plainHeading(line), cutter.blocks.size)
             cutter.add(line)
-        } else segment += line
-        fence.step(line)
+            from = i + 1
+        }
     }
-    flush()
+    flush(lines.size)
     return cutter.parts()
 }
 

@@ -1075,11 +1075,12 @@ private val ZERO_ITEM = Regex("""^\s*0[.)]\s""", RegexOption.MULTILINE)
  * The numbers of ordered lists as [text] has them. The library counts every list from 1, so a list continued behind a
  * code block started over and "do number 2" meant another item. Items that all say `1.` are counted, as markdown does.
  */
-internal fun listNumbers(text: String): BulletHandler {
+internal fun listNumbers(text: String, asWritten: Boolean = false): BulletHandler {
     val fromZero = ZERO_ITEM.containsMatchIn(text)
     return BulletHandler { _, bullet, index ->
         val source = bullet?.trim()?.toString().orEmpty()
         val number = source.dropLast(1).toIntOrNull()
+        if (asWritten && number != null) return@BulletHandler "$source "
         val shown = if (number == null || (number == 1 && index > 0 && !fromZero)) index + 1 else number
         "$shown${source.takeLast(1).ifEmpty { "." }} "
     }
@@ -1100,6 +1101,8 @@ internal fun RichBody(
     onFileLink: ((String) -> Unit)? = null,
     verifiedPaths: Set<String> = emptySet(),
     onCard: Boolean = false,
+    /** A document: every number of a list is shown as it stands, also a `1.` in the middle (a date). */
+    writtenNumbers: Boolean = false,
 ) {
     val c = CRTheme.colors
     val mono = FontFamily.Monospace
@@ -1230,7 +1233,7 @@ internal fun RichBody(
     )
     CompositionLocalProvider(
         LocalUriHandler provides uriHandler,
-        LocalOrderedListHandler provides remember(text) { listNumbers(text) },
+        LocalOrderedListHandler provides remember(text) { listNumbers(text, writtenNumbers)},
     ) {
         markdown(content)
     }

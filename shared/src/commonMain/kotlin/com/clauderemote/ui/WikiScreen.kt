@@ -283,7 +283,7 @@ internal fun WikiDocumentPane(
                             // a selection scope of its own per block: one over a lazy list loses what scrolls away
                             itemsIndexed(page.parts.blocks) { i, block ->
                                 Column(Modifier.padding(start = 16.dp * (page.parts.depths[i] ?: 0))) {
-                                    CompositionLocalProvider(LocalWikiTable provides page.parts.tables[i]) { SelectionContainer { RichBody(block) } }
+                                    CompositionLocalProvider(LocalWikiTable provides page.parts.tables[i]) { SelectionContainer { RichBody(block, writtenNumbers = true) } }
                                     if (i in page.parts.cut) WikiNotice("Tady je text zkrácený, zbytek je jen v prohlížeči.", browser, onAction = { own?.let(openOutside) })
                                 }
                             }
