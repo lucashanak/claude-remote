@@ -49,7 +49,6 @@ sealed interface WikiPage {
     data class Failed(val say: String) : WikiPage
 }
 
-/** A document in the way back: its text (in memory only) and where it was read. */
 /** `wiki-file`: where the server has written the document. */
 class WikiFile(val path: String, val title: String)
 
@@ -62,8 +61,11 @@ data class WikiSending internal constructor(
     val busy: Boolean = true,
     val problem: String? = null,
     val file: WikiFile? = null,
+    /** The session whose message has it. */
+    val into: String? = null,
 )
 
+/** A document in the way back: its text (in memory only) and where it was read. */
 data class WikiEntry internal constructor(
     internal val key: Int,
     internal val id: String?, internal val url: String?,
@@ -156,7 +158,17 @@ class WikiReader internal constructor(
         }
     }
 
-    /** The file went into a message, or it was given up. */
+    /** The file of [sending] is in the message of session [into]; false = someone else has seen to it already. */
+    fun delivered(sending: WikiSending, into: String?): Boolean {
+        while (true) {
+            val now = _state.value
+            if (now.send !== sending) return false
+            val next = if (into == null) sending.copy(beside = null) else sending.copy(into = into)
+            if (_state.compareAndSet(now, now.copy(send = next))) return true
+        }
+    }
+
+    /** Said and seen, or given up. */
     fun sendDone() = _state.update { it.copy(send = null) }
 
     fun retry(entry: WikiEntry) {

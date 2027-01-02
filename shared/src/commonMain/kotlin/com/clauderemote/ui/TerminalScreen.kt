@@ -293,6 +293,8 @@ fun TerminalScreen(
     onWiki: (() -> Unit)? = null,
     /** The wiki stands right of this screen. */
     besideWiki: Boolean = false,
+    /** Grows when the keys come back from the wiki panel. */
+    keysBack: Int = 0,
     /** Desktop: after a switch the focus goes to the view on the screen; null = the message field asks for it. */
     focusMoves: FocusMoves? = null,
     /** Quick access (top-bar Jarvis button, Ctrl+Shift+J / Ctrl+Shift+D caught by the platform first); null hides the button. */
@@ -439,6 +441,11 @@ fun TerminalScreen(
                 }
             }
         }
+    }
+    LaunchedEffect(keysBack) {
+        if (keysBack == 0) return@LaunchedEffect
+        if (rawShown) { if (!isMobile) onFocusTerminal?.invoke() }
+        else if (!isMobile) runCatching { inputFocusRequester.requestFocus() }
     }
     var claudeMd by remember { mutableStateOf<ClaudeMdEditor?>(null) }
     var commands by remember { mutableStateOf(CommandFetcher.getCachedOrFallback()) }

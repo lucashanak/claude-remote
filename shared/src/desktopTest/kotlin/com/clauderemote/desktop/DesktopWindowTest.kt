@@ -148,7 +148,7 @@ class DesktopWindowTest {
     /** TERM-1 */
     @Test fun theTerminalsKeysGoThroughTheShortcuts() {
         val dispatcher = main.substringAfter("KeyEventDispatcher { e ->").substringBefore("\n            }\n")
-        assertTrue(dispatcher.trim().endsWith("chord.swallowed || inTerminal && shortcuts.consume(e)"), dispatcher)
+        assertTrue(dispatcher.trim().endsWith("chord.swallowed || inTerminal && shortcuts.consume(e) || sideKeys.swallows(inTerminal)"), dispatcher)
         assertTrue("val inTerminal = termWidget?.let { javax.swing.SwingUtilities.isDescendingFrom(e.component, it) } == true" in dispatcher, dispatcher)
         assertTrue("externalShortcuts = shortcuts.requests," in main)
     }

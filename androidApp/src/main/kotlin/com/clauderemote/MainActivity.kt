@@ -662,6 +662,10 @@ class MainActivity : FragmentActivity() {
                     AlertNotifier.clear(applicationContext, id)
                 },
                 onFocusTerminal = { terminalHandle?.view?.requestFocus() ?: false },
+                // an attached keyboard types into the view with the focus: the terminal's gives it up to the wiki panel
+                sideKeys = androidx.compose.runtime.remember { com.clauderemote.ui.SideKeys() }.also { sides ->
+                    androidx.compose.runtime.LaunchedEffect(sides.panel) { if (sides.panel) terminalHandle?.view?.clearFocus() }
+                },
                 onKeyboardModeChange = { on ->
                     // Status bar and gesture strip only while keyboard mode is on;
                     // a swipe from the edge brings them back temporarily.

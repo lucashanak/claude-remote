@@ -1,5 +1,7 @@
 package com.clauderemote.ui
 
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.Key
 import java.io.File
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -166,6 +168,9 @@ class WholeAppTest {
         shot("chat-1600")
         resize(1100, 900); assertTrue(panelShown()); shot("chat-1100")
         resize(840, 900); assertTrue(panelShown()); shot("chat-840")
+        // used last: a tap into the panel
+        pointer(PointerEventType.Press, find("Tři měsíce.").first().boundsInRoot.center)
+        pointer(PointerEventType.Release, find("Tři měsíce.").first().boundsInRoot.center); frames(20)
         resize(839, 900)
         assertFalse(panelShown(), "under the limit it is the full screen")
         assertTrue(shows("Tři měsíce."), "the document stays")
@@ -194,22 +199,82 @@ class WholeAppTest {
         }
     }
 
-    @Test fun aDocumentOfAnAnswerAndTheSessionsMenuOpenThePanel() = app(1200, 900, CRTerminalView.Transcript) {
-        wikiPage()
-        opened.value = "a"
+    private fun SceneRig.wikiHasKeys() = find("Klávesy má wiki").isNotEmpty()
+
+    private suspend fun SceneRig.answerOpened() {
         voice.write(question = true)
         voice.ask("kolik")
         awaitShown("1. Smlouvy")
         click("1. Smlouvy")
         awaitShown("Tři měsíce.")
+    }
+
+    @Test fun anAnswersDocumentOpensBesideWithoutTheKeysAndTheAnswerWaits() = app(1200, 900, CRTerminalView.Transcript) {
+        wikiPage()
+        opened.value = "a"; frames(20)
+        answerOpened()
         assertTrue(panelShown(), "there is room: beside the session")
+        assertFalse(wikiHasKeys(), "it opened by itself")
+        assertFalse(shows("Dokumenty"), "the answer waits behind its document")
         click("Zavřít panel wiki"); frames(20)
+        awaitShown("Dokumenty")
         voice.dismiss(); frames(20)
-        assertFalse(shows("Tři měsíce."))
         click("⋮"); frames(20)
         click("Wiki"); frames(20)
-        assertTrue(panelShown())
+        assertTrue(panelShown() && wikiHasKeys(), "opened by hand")
         assertTrue(shows("Tři měsíce."), "the document is where it was left")
+        // another session: the keys are its
+        opened.value = "b"; frames(20)
+        assertTrue(panelShown() && !wikiHasKeys())
+    }
+
+    @Test fun narrowedTheSessionStaysUnlessThePanelWasUsedLast() = app(1200, 900, CRTerminalView.Transcript) {
+        wikiPage()
+        opened.value = "a"; frames(20)
+        answerOpened()
+        voice.dismiss(); frames(20)
+        resize(700, 900)
+        assertFalse(shows("Tři měsíce."), "the session stays")
+        resize(1200, 900)
+        assertTrue(panelShown() && shows("Tři měsíce."), "the panel is back with the room")
+        pointer(PointerEventType.Press, find("Tři měsíce.").first().boundsInRoot.center)
+        pointer(PointerEventType.Release, find("Tři měsíce.").first().boundsInRoot.center); frames(20)
+        assertTrue(wikiHasKeys())
+        resize(700, 900)
+        assertTrue(shows("Tři měsíce.") && !panelShown(), "full screen")
+    }
+
+    @Test fun escapeLetsGoOfASelectionBeforeAnythingElse() = app(1200, 900, CRTerminalView.Transcript) {
+        wikiPage()
+        opened.value = "a"; frames(20)
+        answerOpened()
+        voice.dismiss(); frames(20)
+        val text = find("Tři měsíce.").first().boundsInRoot
+        val from = androidx.compose.ui.geometry.Offset(text.left + 2, text.center.y)
+        val to = androidx.compose.ui.geometry.Offset(text.left + 80, text.center.y)
+        pointer(PointerEventType.Move, from); pointer(PointerEventType.Press, from); frames(1)
+        pointer(PointerEventType.Move, to); frames(1); pointer(PointerEventType.Release, to); frames(20)
+        suspend fun escape() { key(Key.Escape, KeyEventType.KeyDown); key(Key.Escape, KeyEventType.KeyUp); frames(20) }
+        escape()
+        assertTrue(panelShown() && shows("Tři měsíce."), "the selection only")
+        escape()
+        assertFalse(panelShown() && shows("Tři měsíce."), "then the document")
+    }
+
+    @Test fun fromTheStartScreenTheDocumentIsTheWholeScreenAndBackReturnsThere() = app(1200, 900, CRTerminalView.Transcript) {
+        wikiPage()
+        frames(20)
+        answerOpened()
+        assertFalse(panelShown())
+        voice.dismiss(); frames(20)
+        click("Zpět"); frames(20)
+        assertTrue(shows("New session"), "the start screen again")
+    }
+
+    @Test fun aPanelLeftOpenHasItsPlaceBeforeTheServerAnswers() = app(1200, 900, CRTerminalView.Transcript, set = { it.wikiPanelOpen = true; it.wikiRead = true }) {
+        link.server = false
+        opened.value = "a"; frames(20)
+        assertTrue(panelShown())
     }
 
     @Test fun thePanelStandsBesideATerminalAndOnATabletWithLittleHeight() = besideATerminal(invert = false)
@@ -226,6 +291,14 @@ class WholeAppTest {
                 assertTrue(find("New session").isNotEmpty() == (w >= 1600), "$w: sidebar")
                 shot("raw-$w-$h" + if (invert) "-inverted" else "")
             }
+            resize(1100, 800)
+            val ink = if (invert) "-inverted" else ""
+            assertFalse(wikiHasKeys())
+            shot("raw-1100-keys-session$ink")
+            val at = find("Tři měsíce.").first().boundsInRoot.center
+            pointer(PointerEventType.Move, at); pointer(PointerEventType.Press, at); pointer(PointerEventType.Release, at); frames(20)
+            assertTrue(wikiHasKeys())
+            shot("raw-1100-keys-wiki$ink")
     }
 
     private fun walk(w: Int, h: Int) = app(w, h, CRTerminalView.Transcript) {

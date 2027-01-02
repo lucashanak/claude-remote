@@ -688,6 +688,17 @@ private fun runApp() = application {
         val tabFocus = androidx.compose.runtime.remember(window) {
             com.clauderemote.ui.terminal.DesktopTabFocus(window) { termWidget?.terminalPanel }
         }
+        val sideKeys = androidx.compose.runtime.remember { com.clauderemote.ui.SideKeys() }
+        androidx.compose.runtime.LaunchedEffect(sideKeys.panel) { if (sideKeys.panel) tabFocus.leaveTerminal() }
+        DisposableEffect(window) {
+            // a press on the terminal is Swing's, Compose never hears of it
+            val press = java.awt.event.AWTEventListener { e ->
+                val at = e.source as? java.awt.Component
+                if (e.id == java.awt.event.MouseEvent.MOUSE_PRESSED && at != null && termWidget?.let { javax.swing.SwingUtilities.isDescendingFrom(at, it) } == true) sideKeys.pressedTerminal()
+            }
+            java.awt.Toolkit.getDefaultToolkit().addAWTEventListener(press, java.awt.AWTEvent.MOUSE_EVENT_MASK)
+            onDispose { java.awt.Toolkit.getDefaultToolkit().removeAWTEventListener(press) }
+        }
         DisposableEffect(tabFocus) {
             tabFocus.install()
             onDispose { tabFocus.uninstall() }
@@ -704,7 +715,7 @@ private fun runApp() = application {
                 }
                 chord.consume(e)?.let { if (from === window || it == com.clauderemote.session.QuickTarget.DICTATE || it == com.clauderemote.session.QuickTarget.WRITE) quickAccessRequests.value = it }
                 val inTerminal = termWidget?.let { javax.swing.SwingUtilities.isDescendingFrom(e.component, it) } == true
-                chord.swallowed || inTerminal && shortcuts.consume(e)
+                chord.swallowed || inTerminal && shortcuts.consume(e) || sideKeys.swallows(inTerminal)
             }
             val kfm = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager()
             kfm.addKeyEventDispatcher(dispatcher)
@@ -771,6 +782,7 @@ private fun runApp() = application {
                 openSessionRequests = openSessionRequests,
                 externalShortcuts = shortcuts.requests,
                 onFocusTerminal = tabFocus::focusTerminal,
+                sideKeys = sideKeys,
                 tabFocus = tabFocus,
                 serverStorage = serverStorage,
                 appSettings = appSettings,

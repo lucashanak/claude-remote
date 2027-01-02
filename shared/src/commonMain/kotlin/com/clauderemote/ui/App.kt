@@ -133,6 +133,8 @@ fun App(
     onSessionShown: ((String) -> Unit)? = null,
     /** The voice assistant, one per process; null = this build has none. */
     voice: com.clauderemote.voice.assistant.VoiceAssistant? = null,
+    /** Which side of an open wiki panel has the keys; the desktop passes its own to read it in AWT. */
+    sideKeys: SideKeys? = null,
 ) {
     val scope = rememberCoroutineScope()
     // Which chat-mentioned paths the server confirmed are real files.
@@ -706,19 +708,43 @@ fun App(
     var wikiWidth by remember { mutableStateOf(appSettings.wikiPanelWidth) }
     fun setWikiOpen(open: Boolean) { wikiOpen = open; appSettings.wikiPanelOpen = open }
     val wikiWide = windowWidth >= WIKI_SIDE_FROM
-    val wikiRead = voice?.overview?.collectAsState()?.value?.wikiRead == true
+    // only this one answer of the whole overview redraws the app
+    val overviewNow = voice?.overview?.collectAsState()
+    val wikiKnown by remember(overviewNow) { derivedStateOf { overviewNow?.value?.wikiRead } }
+    LaunchedEffect(wikiKnown) { wikiKnown?.let { appSettings.wikiRead = it } }
+    val wikiRead = wikiKnown ?: (voice != null && appSettings.wikiRead)
+    val keys = sideKeys ?: remember { SideKeys() }
+    var keysBack by remember { mutableStateOf(0) }
+    val wikiFocus = androidx.compose.ui.platform.LocalFocusManager.current
+    val wikiShortcuts = remember { kotlinx.coroutines.flow.MutableSharedFlow<AppShortcut>(extraBufferCapacity = 8) }
+    val shortcutsOfBoth = remember(externalShortcuts) { externalShortcuts?.let { kotlinx.coroutines.flow.merge(it, wikiShortcuts) } ?: wikiShortcuts }
+    /** The keys go back to the session; [ask] only while it is on the screen. */
+    fun giveKeys(ask: Boolean) {
+        if (!keys.panel) return
+        keys.panel = false
+        wikiFocus.clearFocus(force = true)
+        if (ask) keysBack++
+    }
     // was the panel there a frame ago: what a window grown narrow takes with it
     var wikiBeside by remember { mutableStateOf(false) }
     val wikiPanelShown = voice != null && wikiRead && wikiOpen && wikiWide && currentScreen == Screen.TERMINAL
-    fun closeWiki() = setWikiOpen(false)
-    fun showWiki() {
-        if (wikiWide && visibleTabs.any { it.id == activeTabId }) { setWikiOpen(true); currentScreen = Screen.TERMINAL }
-        else currentScreen = Screen.WIKI
+    fun closeWiki() {
+        setWikiOpen(false)
+        giveKeys(currentScreen == Screen.TERMINAL)
     }
+    /** Beside the session only when the session is on the screen already; [takeKeys] = the user opened it himself. */
+    fun showWiki(takeKeys: Boolean) {
+        if (wikiWide && currentScreen == Screen.TERMINAL && visibleTabs.any { it.id == activeTabId }) {
+            setWikiOpen(true)
+            if (takeKeys) keys.panel = true
+        } else currentScreen = Screen.WIKI
+    }
+    // another session: the keys are its
+    LaunchedEffect(activeTabId) { giveKeys(currentScreen == Screen.TERMINAL) }
     LaunchedEffect(wikiWide) {
         if (windowWidth == 0) return@LaunchedEffect
         val session = visibleTabs.any { it.id == activeTabId }
-        when (wikiMove(wikiWide, currentScreen == Screen.WIKI, wikiBeside && currentScreen == Screen.TERMINAL, session)) {
+        when (wikiMove(wikiWide, currentScreen == Screen.WIKI, wikiBeside && keys.panel && currentScreen == Screen.TERMINAL, session)) {
             WikiMove.TO_PANEL -> { setWikiOpen(true); currentScreen = Screen.TERMINAL }
             WikiMove.TO_SCREEN -> currentScreen = Screen.WIKI
             WikiMove.NONE -> {}
@@ -726,6 +752,9 @@ fun App(
         wikiBeside = wikiOpen && wikiWide && currentScreen == Screen.TERMINAL
     }
     SideEffect { if (wikiWide) wikiBeside = wikiPanelShown }
+
+    // no panel beside the session on the screen: nothing but the session can have the keys
+    LaunchedEffect(wikiPanelShown, currentScreen) { if (!wikiPanelShown && currentScreen == Screen.TERMINAL) giveKeys(true) }
 
     fun goBack() {
         // the wiki has a way back of its own: document by document
@@ -1538,11 +1567,17 @@ fun App(
                 put = { id, line ->
                     val drafts = PromptDrafts.shared
                     drafts.of(id).let { it.setInput(wikiDraft(it.text.text, line)) }
-                    drafts.notice = "Odkaz na dokument je v rozepsané zprávě."
-                    if (!wikiPanelShown || id != activeTabId) openPicked(id)
                 },
+                open = { id -> openPicked(id) },
             )
+            // outside the drawing: the file goes into the message also when the wiki is no longer looked at
+            val sessionsNow by rememberUpdatedState(wikiSessions)
+            if (voice != null) LaunchedEffect(voice) {
+                voice.reader.state.collect { ui -> sessionsNow?.let { s -> deliverWikiFile(voice.reader, ui.send, s) { PromptDrafts.shared.notice = it } } }
+            }
             WikiBeside(
+                keysPanel = keys.panel,
+                onPress = { panel -> if (panel) keys.panel = true else giveKeys(true) },
                 show = wikiPanelShown,
                 wanted = wikiWidth,
                 onWanted = { wikiWidth = it; appSettings.wikiPanelWidth = it },
@@ -1552,14 +1587,14 @@ fun App(
                     val wikiUrl = v.overview.collectAsState().value?.wikiUrl
                     val uri = androidx.compose.ui.platform.LocalUriHandler.current
                     WikiPanelKeys(
-                        // the emulator stays composed under the chat on a phone: keys must not land in it from behind
-                        giveBack = { if (!isMobile && appearance.terminalView == com.clauderemote.ui.theme.CRTerminalView.Raw) onFocusTerminal?.invoke() },
+                        keys = keys.panel,
+                        onShortcut = { wikiShortcuts.tryEmit(it) },
                         onEscape = { if (!v.reader.back()) closeWiki() },
-                    ) { searchFocus, holds ->
+                    ) { selectionEpoch ->
                         WikiScreen(
                             v.reader, wikiUrl, onBack = { panelBack() },
                             openOutside = { url -> runCatching { if (onOpenUrl != null) onOpenUrl(url) else uri.openUri(url) } },
-                            sessions = wikiSessions, onClose = { closeWiki() }, onSearchFocus = searchFocus, onHolds = holds,
+                            sessions = wikiSessions, onClose = { closeWiki() }, selectionEpoch = selectionEpoch,
                         )
                     }
                 },
@@ -1649,7 +1684,7 @@ fun App(
                     if (voice == null) LaunchedEffect(Unit) { currentScreen = Screen.LAUNCHER }
                     else VoiceTasksScreen(
                         voice, voiceTargets, onBack = { goBack() }, onDictate = { voice.speak(voiceCapture) }, onLook = { voiceDesk?.look(it) },
-                        onWiki = { voice.reader.start(); showWiki() },
+                        onWiki = { voice.reader.start(); showWiki(takeKeys = true) },
                     )
                 }
 
@@ -1988,10 +2023,11 @@ fun App(
                         loginFlow = loginFlow,
                         loginExpiry = activeTabId?.let { loginExpiryWarnings[it] },
                         hardwareKeyboard = hardwareKeyboard,
-                        externalShortcuts = externalShortcuts,
+                        externalShortcuts = shortcutsOfBoth,
                         onFocusTerminal = onFocusTerminal,
                         besideWiki = wikiPanelShown,
-                        onWiki = if (voice != null && wikiRead) ({ if (wikiPanelShown) closeWiki() else showWiki() }) else null,
+                        keysBack = keysBack,
+                        onWiki = if (voice != null && wikiRead) ({ if (wikiPanelShown) closeWiki() else showWiki(takeKeys = true) }) else null,
                         focusMoves = focusMoves,
                         onKeyboardModeChange = onKeyboardModeChange,
                         onOpenLoginUrl = { url -> onOpenUrl?.invoke(url) },
@@ -2401,15 +2437,15 @@ fun App(
             com.clauderemote.storage.VoiceButtonScreen.LAUNCHER, dialog = false, home = VOICE_BUTTON_LAUNCHER, modifier = Modifier.windowInsetsPadding(insets).padding(top = 64.dp),
         )
         // an answer waits behind the document it led to; anything else the assistant shows lies over the wiki too
-        if (voice != null && voiceDesk != null) UnlessWaiting(voice, currentScreen == Screen.WIKI, answerBehindWiki) {
+        if (voice != null && voiceDesk != null) UnlessWaiting(voice, currentScreen == Screen.WIKI || wikiPanelShown, answerBehindWiki) {
         VoicePanel(
             voice, voiceCapture, voiceTargets, voiceDesk, onTasks = { currentScreen = Screen.VOICE_TASKS }, overTerminal = terminalOverVoice, onOpenUrl = onOpenUrl,
             enterSaves = !isMobile,
-            onWiki = { voice.reader.start(); showWiki() },
+            onWiki = { voice.reader.start(); showWiki(takeKeys = true) },
             onWikiDoc = { url, heading ->
                 answerBehindWiki = (voice.phase.value as? com.clauderemote.voice.assistant.VoicePhase.Wiki)?.id
                 voice.reader.openFromOutside(url, heading)
-                showWiki()
+                showWiki(takeKeys = false)
             },
         )
         }

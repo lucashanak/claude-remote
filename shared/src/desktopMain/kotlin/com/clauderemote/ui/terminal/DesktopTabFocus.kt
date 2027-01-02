@@ -48,6 +48,18 @@ class DesktopTabFocus(private val window: Window, private val terminal: () -> Co
         focusManager.removePropertyChangeListener("focusedWindow", windows)
     }
 
+    /** The focus off the terminal and onto the app's own drawing, so that keys are Compose's. */
+    fun leaveTerminal() {
+        val panel = terminal() ?: return
+        val owner = focusManager.focusOwner ?: return
+        if (!SwingUtilities.isDescendingFrom(owner, panel)) return
+        composeCanvas(window)?.requestFocusInWindow() ?: focusManager.clearGlobalFocusOwner()
+    }
+
+    private fun composeCanvas(at: Component): Component? =
+        if (at.javaClass.name.startsWith("org.jetbrains.skiko") && at.isFocusable && at.isShowing) at
+        else (at as? java.awt.Container)?.components?.firstNotNullOfOrNull(::composeCanvas)
+
     /** True once the terminal has the focus; else asks for it, so call it again to learn the outcome. */
     fun focusTerminal(): Boolean {
         val panel = terminal() ?: return false

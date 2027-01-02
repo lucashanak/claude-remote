@@ -556,6 +556,11 @@ class AppSettings(private val prefs: KeyValueStore) {
         get() = prefs.getString("wiki_recent", "")
         set(value) = prefs.putString("wiki_recent", value)
 
+    /** The server's last known answer whether the wiki can be read: a panel left open has its place from the start. */
+    var wikiRead: Boolean
+        get() = prefs.getBoolean("wiki_read", false)
+        set(value) = prefs.putBoolean("wiki_read", value)
+
     /** The wiki beside a session: open, and how wide in dp. */
     var wikiPanelOpen: Boolean
         get() = prefs.getBoolean("wiki_panel_open", false)

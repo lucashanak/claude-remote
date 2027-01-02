@@ -1,5 +1,7 @@
 package com.clauderemote.ui
 
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.runtime.key
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.onKeyEvent
@@ -90,13 +92,13 @@ internal fun WikiScreen(
     sessions: WikiSessions? = null,
     /** Set in the panel beside a session. */
     onClose: (() -> Unit)? = null,
-    onSearchFocus: (Boolean) -> Unit = {},
-    onHolds: (Boolean) -> Unit = {},
+    /** Grows to let go of what is selected in the document. */
+    selectionEpoch: Int = 0,
 ) {
     val ui by reader.state.collectAsState()
     val entry = ui.current
-    if (entry == null) WikiSearch(reader, ui, wikiUrl, onBack, clock, onClose, onSearchFocus)
-    else WikiDocumentPane(reader, entry, wikiUrl, onBack, openOutside, Modifier.fillMaxSize(), clock, sessions, ui.send, onClose, onHolds)
+    if (entry == null) WikiSearch(reader, ui, wikiUrl, onBack, clock, onClose, sessions, ui.send)
+    else WikiDocumentPane(reader, entry, wikiUrl, onBack, openOutside, Modifier.fillMaxSize(), clock, sessions, ui.send, onClose, selectionEpoch)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -109,9 +111,8 @@ private fun wikiBarColors() = CRTheme.colors.let { c ->
 @Composable
 private fun WikiSearch(
     reader: WikiReader, ui: WikiUi, wikiUrl: String?, onBack: () -> Unit, clock: () -> Long,
-    onClose: (() -> Unit)?, onSearchFocus: (Boolean) -> Unit,
+    onClose: (() -> Unit)?, sessions: WikiSessions?, sending: WikiSending?,
 ) {
-    DisposableEffect(Unit) { onDispose { onSearchFocus(false) } }
     val c = CRTheme.colors
     // back from a document the typed question keeps what it found, also by meaning; the list of the changed ones is read again
     LaunchedEffect(reader) { if (ui.query.isBlank() || ui.found == null) reader.refresh() }
@@ -138,8 +139,19 @@ private fun WikiSearch(
                         IconButton(onClick = { field = TextFieldValue(""); reader.type("") }) { Icon(Icons.Default.Close, "Smazat hledání", tint = c.textDim) }
                     }),
                     textStyle = CRType.cardTitle, colors = voiceFieldColors(),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).onFocusChanged { onSearchFocus(it.isFocused) }.semantics { contentDescription = "Hledání" },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).onPreviewKeyEvent {
+                        // Escape empties the field before it goes further
+                        if (it.key != Key.Escape || field.text.isEmpty()) false
+                        else {
+                            if (it.type == KeyEventType.KeyDown) {
+                                field = TextFieldValue("")
+                                reader.type("")
+                            }
+                            true
+                        }
+                    }.semantics { contentDescription = "Hledání" },
                 )
+                if (sending != null && sessions != null) WikiSend(reader, sending, sessions)
                 if (ui.searching) LinearProgressIndicator(Modifier.fillMaxWidth(), color = c.accent, trackColor = c.surface2)
                 ui.problem?.let { WikiNotice(it, "Zkusit znovu", reader::refresh) }
                 val found = ui.found
@@ -225,7 +237,7 @@ private fun WikiNotice(text: String, action: String? = null, onAction: () -> Uni
 internal fun WikiDocumentPane(
     reader: WikiReader, entry: WikiEntry, wikiUrl: String?, onBack: () -> Unit, openOutside: (String) -> Unit,
     modifier: Modifier = Modifier, clock: () -> Long = System::currentTimeMillis,
-    sessions: WikiSessions? = null, sending: WikiSending? = null, onClose: (() -> Unit)? = null, onHolds: (Boolean) -> Unit = {},
+    sessions: WikiSessions? = null, sending: WikiSending? = null, onClose: (() -> Unit)? = null, selectionEpoch: Int = 0,
 ) {
     val c = CRTheme.colors
     val page = entry.page
@@ -237,10 +249,6 @@ internal fun WikiDocumentPane(
     fun itemOf(heading: String) = loaded?.let { headingBlock(it.parts, heading) }?.plus(1)
     var note by remember(entry.key) { mutableStateOf<String?>(null) }
     LaunchedEffect(note) { if (note != null) { delay(NOTE_MS); note = null } }
-    val open = contents || menu
-    LaunchedEffect(open) { onHolds(open) }
-    DisposableEffect(Unit) { onDispose { onHolds(false) } }
-    val mySend = sending?.takeIf { it.docId == loaded?.doc?.id }
     val links = object : UriHandler {
         override fun openUri(uri: String) {
             when (val to = wikiTarget(uri, wikiUrl ?: loaded?.doc?.url)) {
@@ -279,7 +287,7 @@ internal fun WikiDocumentPane(
         },
     ) { inner ->
         Column(Modifier.fillMaxSize().padding(inner)) {
-        if (mySend != null && sessions != null) WikiSend(reader, mySend, sessions)
+        if (sending != null && sessions != null) WikiSend(reader, sending, sessions)
         Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
             when (page) {
                 WikiPage.Loading -> Column(Modifier.fillMaxWidth()) {
@@ -315,7 +323,7 @@ internal fun WikiDocumentPane(
                             // a selection scope of its own per block: one over a lazy list loses what scrolls away
                             itemsIndexed(page.parts.blocks) { i, block ->
                                 Column(Modifier.padding(start = 16.dp * (page.parts.depths[i] ?: 0))) {
-                                    CompositionLocalProvider(LocalWikiTable provides page.parts.tables[i]) { SelectionContainer { RichBody(block, writtenNumbers = true) } }
+                                    CompositionLocalProvider(LocalWikiTable provides page.parts.tables[i]) { key(selectionEpoch) { SelectionContainer { RichBody(block, writtenNumbers = true) } } }
                                     if (i in page.parts.cut) WikiNotice("Tady je text zkrácený, zbytek je jen v prohlížeči.", browser, onAction = { own?.let(openOutside) })
                                 }
                             }
@@ -370,35 +378,59 @@ internal class WikiSessions(
     val beside: String?,
     val list: List<WikiSession>,
     val put: (sessionId: String, line: String) -> Unit,
+    val open: (sessionId: String) -> Unit,
 )
 
 internal class WikiSession(val id: String, val label: String, val server: String)
 
-/** What "Poslat do session" is doing, above the document. */
+/** What is written into a message of [sessions] from a file that has arrived. */
+internal fun putWikiFile(sessions: WikiSessions, id: String, file: WikiFile) = sessions.put(id, wikiLine(file.title, file.path))
+
+/**
+ * The file that arrived for a press beside a session goes into its message, whatever is on the screen by then, and once.
+ * Nothing is switched; [said] gets what to tell. A session that is gone leaves the choice to the user.
+ */
+internal fun deliverWikiFile(reader: WikiReader, sending: WikiSending?, sessions: WikiSessions, said: (String) -> Unit) {
+    val file = sending?.file ?: return
+    if (sending.into != null) return
+    val beside = sending.beside ?: return
+    val session = sessions.list.firstOrNull { it.id == beside && it.server == sending.server }
+    if (!reader.delivered(sending, session?.id) || session == null) return
+    putWikiFile(sessions, session.id, file)
+    said(wikiPut(session.label))
+}
+
+internal fun wikiPut(label: String) = "Odkaz je v rozepsané zprávě session $label"
+
+/** What "Poslat do session" is doing, above the reader. */
 @Composable
 private fun WikiSend(reader: WikiReader, sending: WikiSending, sessions: WikiSessions) {
     val c = CRTheme.colors
     val file = sending.file
     // a session of another server has no such file
     val there = sessions.list.filter { it.server == sending.server }
-    val beside = there.firstOrNull { it.id == sending.beside }
-    fun put(id: String, file: WikiFile) {
-        sessions.put(id, wikiLine(file.title, file.path))
-        reader.sendDone()
-    }
     when {
         sending.busy -> Column(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }) {
             LinearProgressIndicator(Modifier.fillMaxWidth(), color = c.accent, trackColor = c.surface2)
             Text("Ukládám dokument pro session…", style = CRType.bodyDim, color = c.text, modifier = Modifier.padding(12.dp))
         }
         file == null -> WikiNotice(sending.problem.orEmpty(), "Zkusit znovu", { reader.sendDone(); reader.send(sending.docId, sending.server, sending.beside) }, "Zrušit", reader::sendDone)
-        beside != null -> LaunchedEffect(sending) { put(beside.id, file) }
+        sending.into != null -> WikiNotice(
+            wikiPut(sessions.list.firstOrNull { it.id == sending.into }?.label.orEmpty()),
+            "Otevřít", { reader.sendDone(); sessions.open(sending.into) }, "Zavřít hlášku", reader::sendDone,
+        )
+        // on its way into the message beside
+        sending.beside != null -> {}
         else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 260.dp).background(c.surface), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
             item {
                 Text(if (there.isEmpty()) "Na serveru s wiki teď neběží žádná session." else "Do které session?", style = CRType.cardTitle, color = c.text)
             }
             items(there, key = { it.id }) { s ->
-                Box(Modifier.fillMaxWidth().clickable { put(s.id, file) }.heightIn(min = VOICE_TOUCH), contentAlignment = Alignment.CenterStart) {
+                Box(Modifier.fillMaxWidth().clickable {
+                    putWikiFile(sessions, s.id, file)
+                    reader.sendDone()
+                    sessions.open(s.id)
+                }.heightIn(min = VOICE_TOUCH), contentAlignment = Alignment.CenterStart) {
                     Text(s.label, style = CRType.cardTitle, color = c.accent)
                 }
             }

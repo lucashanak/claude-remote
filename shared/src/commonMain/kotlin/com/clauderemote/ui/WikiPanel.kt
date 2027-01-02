@@ -1,5 +1,14 @@
 package com.clauderemote.ui
 
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
@@ -35,8 +44,6 @@ internal const val WIKI_PANEL_MIN = 320
 internal const val WIKI_SESSION_MIN = 420
 internal const val WIKI_PANEL_DEFAULT = 400
 private const val HANDLE = 14
-/** A drag resizes the session at most this often: a terminal is not resized at every pixel. */
-private const val DRAG_STEP_MS = 120L
 
 /** The panel's width in a window [total] dp wide: neither side under its minimum. */
 internal fun wikiPanelWidth(total: Int, wanted: Int): Int =
@@ -62,9 +69,27 @@ internal fun wikiLine(title: String, path: String): String =
 internal fun wikiDraft(existing: String, line: String): String =
     if (existing.isBlank()) line else existing.trimEnd('\n') + "\n" + line
 
+/** Which side of an open panel has the keys: the one clicked last. The desktop reads it in its AWT listeners too. */
+class SideKeys {
+    var panel by mutableStateOf(false)
+
+    /** A key on its way to the terminal while the panel has the keys goes nowhere. */
+    fun swallows(inTerminal: Boolean) = panel && inTerminal
+
+    /** A press on a terminal the platform draws itself, which Compose does not see. */
+    fun pressedTerminal() { panel = false }
+}
+
+private fun Modifier.onPress(act: () -> Unit) = pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) if (awaitPointerEvent(PointerEventPass.Initial).type == PointerEventType.Press) act()
+    }
+}
+
 /**
  * [content] and, right of it, [panel]. [content] stays where it is in the composition whether the panel shows or not, so a
- * terminal in it is only made narrower. [onWidth] gets the width of the whole.
+ * terminal in it is only made narrower. [onWidth] gets the width of the whole, [onPress] whether the panel was pressed.
+ * The side with the keys ([keysPanel]) has a line at its top.
  */
 @Composable
 internal fun WikiBeside(
@@ -73,90 +98,133 @@ internal fun WikiBeside(
     onWanted: (Int) -> Unit,
     onWidth: (Int) -> Unit,
     panel: @Composable () -> Unit,
+    keysPanel: Boolean = false,
+    onPress: (panel: Boolean) -> Unit = {},
     content: @Composable () -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val total = maxWidth.value.toInt()
         SideEffect { onWidth(total) }
+        val press by rememberUpdatedState(onPress)
+        val shown by rememberUpdatedState(show)
+        // where the handle is being dragged to, as a width; nothing is resized until it is let go
+        var target by remember { mutableStateOf<Float?>(null) }
         Row(Modifier.fillMaxSize()) {
-            Box(Modifier.weight(1f).fillMaxHeight()) { content() }
+            Box(Modifier.weight(1f).fillMaxHeight().onPress { if (shown) press(false) }) {
+                content()
+                if (show && !keysPanel) KeysLine("Klávesy má session")
+            }
             if (show) {
                 val width = wikiPanelWidth(total, wanted)
-                WikiHandle(width, total, onWanted)
-                Box(Modifier.width(width.dp).fillMaxHeight()) { panel() }
+                WikiHandle(width, total, onWanted) { target = it }
+                Box(Modifier.width(width.dp).fillMaxHeight().onPress { press(true) }) {
+                    panel()
+                    if (keysPanel) KeysLine("Klávesy má wiki")
+                }
             }
+        }
+        if (show) target?.let {
+            Box(Modifier.offset(x = (total - wikiPanelWidth(total, it.toInt()) - HANDLE / 2).dp).width(3.dp).fillMaxHeight().background(CRTheme.colors.accent))
         }
     }
 }
 
 @Composable
-private fun WikiHandle(width: Int, total: Int, onWanted: (Int) -> Unit) {
+private fun BoxScope.KeysLine(says: String) =
+    Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(2.dp).background(CRTheme.colors.accent).semantics { contentDescription = says })
+
+@Composable
+private fun WikiHandle(width: Int, total: Int, onWanted: (Int) -> Unit, onTarget: (Float?) -> Unit) {
     val density = LocalDensity.current.density
     val shown by rememberUpdatedState(width)
     val all by rememberUpdatedState(total)
     val write by rememberUpdatedState(onWanted)
-    // where the pointer has got to, in dp; null = no drag
-    var target by remember { mutableStateOf<Float?>(null) }
-    LaunchedEffect(target != null) {
-        while (target != null) {
-            delay(DRAG_STEP_MS)
-            target?.let { write(wikiPanelWidth(all, it.toInt())) }
-        }
+    var target by remember { mutableStateOf(0f) }
+    val drag = rememberDraggableState { px ->
+        target -= px / density
+        onTarget(target)
     }
-    val drag = rememberDraggableState { px -> target = (target ?: shown.toFloat()) - px / density }
     Box(
         Modifier.width(HANDLE.dp).fillMaxHeight().background(CRTheme.colors.surface)
             .draggable(drag, Orientation.Horizontal, onDragStarted = { target = shown.toFloat() }, onDragStopped = {
-                target?.let { write(wikiPanelWidth(all, it.toInt())) }
-                target = null
+                write(wikiPanelWidth(all, target.toInt()))
+                onTarget(null)
             })
             .semantics { contentDescription = "Šířka panelu wiki" },
         contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.width(if (target != null) 4.dp else 2.dp).fillMaxHeight().background(CRTheme.colors.textDim.copy(alpha = 0.4f)))
+        Box(Modifier.width(2.dp).fillMaxHeight().background(CRTheme.colors.textDim.copy(alpha = 0.4f)))
     }
 }
 
 /**
- * The reader as a panel. Keys belong to the session: after a click in the panel the focus goes back ([giveBack]), unless
- * the search field has it or something lies open over the document. Escape, while the panel has the focus, is [onEscape].
+ * The reader as a panel while it has the keys ([keys]): they stay in it. Escape goes one step, and what is selected is
+ * let go first; no other key reaches anything but the app's shortcuts ([onShortcut]).
  */
 @Composable
 internal fun WikiPanelKeys(
-    giveBack: () -> Unit,
+    keys: Boolean,
+    onShortcut: (AppShortcut) -> Unit,
     onEscape: () -> Unit,
-    content: @Composable (searchFocus: (Boolean) -> Unit, holds: (Boolean) -> Unit) -> Unit,
+    content: @Composable (selectionEpoch: Int) -> Unit,
 ) {
-    var search by remember { mutableStateOf(false) }
-    var held by remember { mutableStateOf(false) }
-    var clicks by remember { mutableStateOf(0) }
-    val back by rememberUpdatedState(giveBack)
-    LaunchedEffect(clicks) {
-        if (clicks == 0) return@LaunchedEffect
+    val focus = remember { FocusRequester() }
+    var inside by remember { mutableStateOf(false) }
+    var presses by remember { mutableStateOf(0) }
+    // the library does not say whether anything is selected: a drag over the text is taken for a selection
+    var selected by remember { mutableStateOf(false) }
+    var epoch by remember { mutableStateOf(0) }
+    // a selection let go takes the focus with it: asked for again
+    LaunchedEffect(keys, presses, epoch) {
+        if (!keys) return@LaunchedEffect
         delay(60)
-        if (!search && !held) back()
+        if (!inside) runCatching { focus.requestFocus() }
     }
-    // closed, or gone full screen: the session has the keys again
-    DisposableEffect(Unit) { onDispose { back() } }
     Box(
         Modifier.fillMaxSize()
             .pointerInput(Unit) {
                 awaitPointerEventScope {
-                    while (true) if (awaitPointerEvent(PointerEventPass.Final).type == PointerEventType.Release) clicks++
+                    var from = Offset.Zero
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Final)
+                        val at = event.changes.firstOrNull()?.position ?: continue
+                        if (event.type == PointerEventType.Press) from = at
+                        if (event.type == PointerEventType.Release) {
+                            selected = (at - from).getDistance() > viewConfiguration.touchSlop
+                            presses++
+                        }
+                    }
+                }
+            }
+            .focusRequester(focus)
+            .onFocusChanged { inside = it.hasFocus }
+            .onPreviewKeyEvent {
+                val shortcut = AppShortcuts.match(it)
+                when {
+                    shortcut != null -> { onShortcut(shortcut); true }
+                    it.key == Key.Escape && selected -> {
+                        if (it.type == KeyEventType.KeyDown) {
+                            epoch++
+                            selected = false
+                        }
+                        true
+                    }
+                    else -> false
                 }
             }
             .onKeyEvent {
-                if (it.key != Key.Escape || it.type != KeyEventType.KeyDown) false
-                else {
-                    onEscape()
-                    true
+                when {
+                    // the system's Back is no key of the session's
+                    it.key == Key.Back -> false
+                    it.key == Key.Escape -> {
+                        if (it.type == KeyEventType.KeyDown) onEscape()
+                        true
+                    }
+                    else -> true
                 }
-            },
+            }
+            .focusable(),
     ) {
-        content({ search = it }, { open ->
-            val closed = held && !open
-            held = open
-            if (closed) clicks++
-        })
+        content(epoch)
     }
 }

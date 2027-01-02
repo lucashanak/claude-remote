@@ -1,5 +1,7 @@
 package com.clauderemote.ui
 
+import kotlinx.coroutines.runBlocking
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,7 +37,6 @@ class WikiPanelTest {
     private val link = FakeVoiceLink().also { it.wiki = true; it.wikiRead = true }
     private val reader: WikiReader by lazy { VoiceAssistant(scope, link, VoiceQueue(File(root, "q")), microphone = Microphone()).reader }
     private val put = ArrayList<Pair<String, String>>()
-    private var gaveBack = 0
     private var closed = 0
     private val shots = System.getenv("CR_SHOTS")?.takeIf { it.isNotBlank() }?.let(::File)
 
@@ -66,15 +67,23 @@ class WikiPanelTest {
 
     private var beside by mutableStateOf<String?>(null)
     private val all = listOf(WikiSession("t1", "první", "box"), WikiSession("t2", "druhá", "box"), WikiSession("x", "jinde", "other"))
+    private var keys by mutableStateOf(true)
+    private val opened = ArrayList<String>()
+    private val shortcuts = ArrayList<AppShortcut>()
+    private var leaked = 0
+    private val said = ArrayList<String>()
+    private fun sessions() = WikiSessions("box", beside, all, { id, line -> put += id to line }, { opened += it })
 
-    private fun pane(w: Int = 400, h: Int = 800, font: Float = 1f, light: Boolean = false, list: List<WikiSession> = all, act: suspend ComponentRig.() -> Unit) =
+    private fun pane(w: Int = 400, h: Int = 800, font: Float = 1f, light: Boolean = false, act: suspend ComponentRig.() -> Unit) =
         ComponentRig.run(w, h, font, content = {
-            Box(Modifier.fillMaxSize().then(if (light) Modifier.invertedColors() else Modifier).background(CRTheme.colors.bg)) {
-                WikiPanelKeys(giveBack = { gaveBack++ }, onEscape = { if (!reader.back()) closed++ }) { search, holds ->
+            val sessions = sessions()
+            val now by rememberUpdatedState(sessions)
+            LaunchedEffect(Unit) { reader.state.collect { deliverWikiFile(reader, it.send, now) { line -> said += line } } }
+            Box(Modifier.fillMaxSize().then(if (light) Modifier.invertedColors() else Modifier).background(CRTheme.colors.bg).onKeyEvent { leaked++; false }) {
+                WikiPanelKeys(keys, onShortcut = { shortcuts += it }, onEscape = { if (!reader.back()) closed++ }) { epoch ->
                     WikiScreen(
                         reader, "https://wiki.example.com", onBack = { reader.back() }, openOutside = {},
-                        sessions = WikiSessions("box", beside, list) { id, line -> put += id to line },
-                        onClose = { closed++ }, onSearchFocus = search, onHolds = holds,
+                        sessions = sessions, onClose = { closed++ }, selectionEpoch = epoch,
                     )
                 }
             }
@@ -103,27 +112,45 @@ class WikiPanelTest {
         org.jetbrains.skia.Image.makeFromBitmap(pixels()).use { File(dir, "$name.png").writeBytes(it.encodeToData()!!.bytes) }
     }
 
-    @Test fun besideASessionTheDocumentGoesIntoItsMessage() = pane {
-        beside = "t2"
+    @Test fun theFileGoesIntoTheMessageBesideAndNothingIsSwitched() = pane {
+        beside = "t2"; frames()
         openDocument()
         send()
         until("the draft") { put.isNotEmpty() }
         assertEquals("t2", put.single().first)
         assertTrue(put.single().second.startsWith("Dokument z wiki „Smlouvy“: /"), put.single().second)
-        assertTrue("wiki-file" in link.calls)
+        until("what was done is said") { all("Odkaz je v rozepsané zprávě session druhá").isNotEmpty() }
+        assertTrue(opened.isEmpty(), "the session is never switched by the arrival")
+        click("Otevřít"); frames()
+        assertEquals(listOf("t2"), opened)
+        assertEquals(1, put.size)
     }
 
-    @Test fun theSessionBesideAtThePressGetsItAlsoWhenAnotherIsLookedAtLater() = pane {
-        beside = "t1"
+    @Test fun theFileArrivesAlsoWhenTheReaderShowsSomethingElse() = pane {
+        beside = "t1"; frames()
         openDocument()
         val gate = CompletableDeferred<Unit>()
         link.whileRunning = { if (it == "wiki-file") gate.await() }
         send()
         until("the wait is shown") { all("Ukládám dokument pro session…").isNotEmpty() }
         beside = "t2"; frames()
+        click("Zpět"); frames()
         gate.complete(Unit)
         until("the draft") { put.isNotEmpty() }
         assertEquals("t1", put.single().first)
+        assertEquals(1, said.size)
+    }
+
+    @Test fun aFileIsDeliveredOnceAndWithoutAnythingDrawn() = runBlocking {
+        link.pages["a"] = FakeVoiceLink.FakePage("Smlouvy", "x", "https://wiki.example.com/doc/a")
+        reader.send("a", "box", "t1")
+        val end = System.nanoTime() + 10_000_000_000
+        while (reader.state.value.send?.file == null) { check(System.nanoTime() < end); delay(5) }
+        val arrived = reader.state.value.send
+        deliverWikiFile(reader, arrived, sessions()) {}
+        deliverWikiFile(reader, arrived, sessions()) {}
+        deliverWikiFile(reader, reader.state.value.send, sessions()) {}
+        assertEquals(1, put.size)
     }
 
     @Test fun withoutASessionBesideOneOfTheWikisServerIsPicked() = pane(320, 700, font = 1.6f) { pickOnNarrow("pick-320-font16") }
@@ -139,10 +166,11 @@ class WikiPanelTest {
         assertTrue(put.isEmpty(), "nothing by itself")
         click("první"); frames()
         assertEquals("t1", put.single().first)
+        assertEquals(listOf("t1"), opened, "picked by the user: shown")
     }
 
     @Test fun aSessionOfAnotherServerBesideIsNotTaken() = pane {
-        beside = "x"
+        beside = "x"; frames()
         openDocument()
         send()
         until("the pick") { all("Do které session?").isNotEmpty() }
@@ -150,7 +178,7 @@ class WikiPanelTest {
     }
 
     @Test fun aFailureIsSaidAndCanBeTriedAgain() = pane {
-        beside = "t1"
+        beside = "t1"; frames()
         openDocument()
         link.refuse = "no-answer"
         send()
@@ -161,30 +189,58 @@ class WikiPanelTest {
         until("the draft") { put.isNotEmpty() }
     }
 
-    @Test fun escapeClosesWhatIsOpenInThePanelFirst() = pane {
+    @Test fun thePanelKeepsEveryKeyAndShortcutsStillWork() = pane {
+        openDocument()
+        tapText("Tři měsíce."); delay(100); frames()
+        press(Key.A); press(Key.Enter); press(Key.C); frames()
+        assertEquals(0, leaked, "nothing goes past the panel")
+        press(Key.Tab, ctrl = true); frames()
+        assertTrue(shortcuts.isNotEmpty(), "Ctrl+Tab")
+        assertEquals(0, closed)
+    }
+
+    @Test fun escapeGoesOneStepAtATime() = pane {
         link.pages["a"] = FakeVoiceLink.FakePage("Smlouvy", "# Nadpis\n\nTři měsíce.", "https://wiki.example.com/doc/a")
         reader.open("a")
         until("the text") { all("Tři měsíce.").isNotEmpty() }
         click("Obsah"); frames()
         press(Key.Escape); frames()
         assertTrue(all("Tři měsíce.").isNotEmpty() && reader.state.value.current != null, "the sheet only")
-        assertEquals(0, closed)
-        until("the keys given back") { gaveBack > 0 }
         click("Zpět"); frames()
-        tapText("Hledat ve wiki")
+        tapText("Hledat ve wiki"); type("abc"); frames()
+        press(Key.Escape); frames()
+        assertEquals("", reader.state.value.query)
+        assertEquals(0, closed, "the typed text first")
         press(Key.Escape); frames()
         assertEquals(1, closed, "nothing else open: the panel")
+        assertEquals(0, leaked)
     }
 
-    @Test fun theKeysGoBackToTheSessionAfterAClickUnlessSearchIsTyped() = pane {
-        openDocument()
-        tapText("Tři měsíce.")
-        until("the focus given back") { gaveBack > 0 }
-        click("Zpět"); frames()
-        val before = gaveBack
-        tapText("Hledat ve wiki")
-        delay(200); frames()
-        assertEquals(before, gaveBack, "the search keeps the keys")
+    @Test fun onlyTheTerminalsKeysAreSwallowedAndAPressOnItGivesThemBack() {
+        val sides = SideKeys()
+        assertTrue(!sides.swallows(true))
+        sides.panel = true
+        assertTrue(sides.swallows(true) && !sides.swallows(false))
+        sides.pressedTerminal()
+        assertTrue(!sides.panel)
+    }
+
+    @Test fun aPressTellsWhichSideAndTheSideWithTheKeysHasALine() {
+        var side by mutableStateOf(false)
+        SceneRig.run(1200, 600, content = {
+            WikiBeside(true, 400, {}, {}, panel = { Box(Modifier.fillMaxSize()) }, keysPanel = side, onPress = { side = it }) { Box(Modifier.fillMaxSize()) }
+        }) {
+            frames()
+            suspend fun press(x: Float) {
+                val at = Offset(x, 300f)
+                pointer(PointerEventType.Move, at); pointer(PointerEventType.Press, at); frames(1); pointer(PointerEventType.Release, at); frames()
+            }
+            assertTrue(find("Klávesy má session").isNotEmpty())
+            press(1100f)
+            assertTrue(side && find("Klávesy má wiki").isNotEmpty())
+            press(100f)
+            assertTrue(!side)
+        }
     }
 
     @Test fun aDragResizesInStepsAndEndsWhereThePointerIs() {
@@ -198,7 +254,7 @@ class WikiPanelTest {
             pointer(PointerEventType.Move, at); pointer(PointerEventType.Press, at)
             repeat(40) { at -= Offset(5f, 0f); pointer(PointerEventType.Move, at); frames(1) }
             pointer(PointerEventType.Release, at); frames()
-            assertTrue(writes in 1..10, "$writes writes for 40 moves")
+            assertEquals(1, writes, "one resize, at the release")
             assertTrue(wanted in 560..600, "$wanted")
         }
     }
